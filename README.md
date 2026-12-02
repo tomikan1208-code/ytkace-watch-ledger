@@ -1,2 +1,73 @@
-# ytkace-watch-ledger
-YTKACEの視聴ログを記録する試作。Cloudflare D1への同期、再生区間の記録、PCバックアップ。
+# Private Watch Ledger：YTKACE用の視聴ログ試作
+
+[変更履歴](CHANGELOG.md) • [Cloudflareの設定・PCバックアップ](cloudflare/README.md) • [端末保存ポリシー](docs/retention.md)
+
+再生画面を開いたことと、実際に再生したことを区別する。動画IDごとに、再生した動画内の範囲・倍速・再生実時間・前後へのシークを記録する。受信サーバーは専用アカウントで閲覧でき、JSONで全件を書き出せる。YouTubeアカウントとは別で、Googleのパスワード・Cookie・動画データは取り扱わない。
+
+**現在の状態：サーバー／判定ロジックはクラウドLinux上でテスト済み。iOS追加コードはソース試作で、iOS SDKでのビルド・署名・実機検証および公開デプロイは未実施。元のYTKACEやiPhoneは変更していません。**
+
+## 見つかった既存ツール
+
+- [FlowTube](https://github.com/Precontation/Flowtube/blob/main/tweak/Sources/FTPlayerHooks.m)：YTKACEと併用できるおすすめ生成用追加機能。再生位置の進み具合から視聴量を計測するが、詳細イベントのクラウド保存用ではない。
+- [Segmented and Live Stream History](https://chromewebstore.google.com/detail/segmented-and-live-stream/kldacmccldahbjkgchdhkcmgeccjhcde)：実再生区間をChromeのシークバー上に表示。ローカル保存。
+- [MovieTrack](https://github.com/tianiste/movie-track#features)：ブラウザの視聴時間・再生位置をSupabaseへ同期。YTKACEには未対応で、倍速区間やシーク単位の履歴は仕様にない。
+- [Watchtime Tracker](https://github.com/jwsoat/watchtime)：自分で立てるサーバーとブラウザ記録。YouTubeの受信スキーマにはシーク前後の再生位置や倍速がない。
+- [Unwatched](https://apps.apple.com/jp/app/unwatched-for-youtube/id6477287463)：iPhone向けの別プレイヤー。iCloud同期があり、Premiumの視聴統計は日・チャンネル単位。YTKACE内での視聴は記録しない。
+
+## 構成
+
+```
+iPhoneで再生 → YTKACEの追加モジュール → 未送信キュー → HTTPS → SQLite
+                                                               ↓
+                                              自分専用の閲覧画面 / JSON
+```
+
+- 既定は記録なし。YTKACEの設定下部「視聴ログの同期」で、保存先URLと書き込み専用トークンを登録した端末だけ記録する。トークンはKeychainに保存。
+- 送信先は自分で指定するHTTPSホストのみ。リダイレクトやYouTubeへの認証連携は行わない。
+- アプリがアンインストールされても同期済みデータはサーバーに残る。再設定に備えて、閲覧パスワードと端末トークンはアプリ外のパスワードマネージャーに保存する。未送信データはアプリ削除で失われることがある。
+- 0.25秒を目安に再生位置を取得し、連続する同じ倍速の区間をまとめる。再生状態・倍速が不明な区間は視聴時間から除外し、画面を開いたイベントだけでも残す。
+- シークは位置の大きな飛びから推定する。短いシーク、切り替え付近、強制終了直前の最大約15秒、広告・Shorts・PiP・HLS・ライブ・ループは実機検証前で、完全な記録は保証しない。視聴時間は映像や音声の再生を指し、注視時間ではない。
+- 端末の未送信ログは最大500セッション。上限に達したら新規記録を止め、設定画面に状態を出す。
+- 送信ペイロードは全イベントのセッションスナップショット。再送や順不同で同じセッションが増えない。最初は個人一人用とし、公開登録は用意しない。
+
+## 手元で検証
+
+Python 3とC++コンパイラのあるLinux/macOSで `./tests/run.sh`。サーバーテストがローカルHTTPで合成ログを送信し、ブラウザ向け詳細画面・認証・再送・再起動・JSON書き出しを確認する。実際の視聴履歴は使用しない。
+
+ローカルの空の閲覧画面だけ起動する場合：
+
+```sh
+export LEDGER_USER=owner
+export LEDGER_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+export LEDGER_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+# 閲覧パスワードは自分だけの端末上で確認。共有ログに貼らない。
+python3 server/app.py
+```
+
+ローカル版は `127.0.0.1:8765` 専用で、iPhoneの送信先にはできない。
+
+## いつでも動く自分用サーバーに置く
+
+固定ホスト名と永続ディスクを使えるLinux上で、`.env.example` を `.env` にコピーする。自分のDNSで `LEDGER_HOST` をそのサーバーに向け、別々のランダムな秘密を `LEDGER_PASSWORD` と `LEDGER_TOKEN` に設定する。閲覧のパスワードと端末のトークンは兼用しない。
+
+```sh
+chmod 600 .env
+docker compose up -d --build
+```
+
+この例ではCaddyがHTTPSを担当する。存在するHTTPSリバースプロキシを使う場合はバックエンドに直接インターネットから接続させない。SQLiteデータのボリュームを削除しない。継続利用なら `/export.json` または稼働中のSQLiteバックアップAPIでバックアップする。取り扱う視聴履歴は私的なデータなので、信頼できる自分のサーバーだけを使う。端末キーを漏らした場合はサーバーのキーを変更し、端末を再ペアリングする。
+
+## iOS用ソースの取り込み
+
+[YTKACE v1.1.9](https://github.com/itzzace/ytkace/releases/tag/v1.1.9) の公開ソースを別の作業コピーに用意する。公式タグと開発版コミット `1ebee15f5f7dc6db58d2de3f93fdf2f1de16c813` へのパッチ適用箇所を確認済み。
+
+```sh
+python3 ios/install-patch.py /path/to/ytkace
+python3 ios/install-patch.py /path/to/ytkace --apply
+```
+
+既存の動画切り替えフックに通知を一箇所追加し、設定画面に専用項目を追加する。上流更新で対象が変わった際は自動適用を中断する。公式のビルド手順を使用し、利用する権限のあるベースのみで別のテスト用ビルドを作る。**このZIPにはYouTubeのアプリ本体・署名・鍵は含まない。**
+
+実機合格条件：同じ動画を①開いてすぐ戻る、②1×で10秒、③2×で10秒、④前方にシークして5秒再生、⑤巻き戻し、⑥オフラインからオンラインへ。閲覧画面とJSONで、0秒のセッション・約25秒の実視聴・倍速の境目・二方向のシーク・重複のない再送を確認する。PiPなどはその後に個別検証する。
+
+Cloudflare Freeでの保存・PCバックアップは [Cloudflare版](cloudflare/README.md) を参照。

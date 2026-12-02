@@ -1,0 +1,12 @@
+.env
+__pycache__/
+*.sqlite*
+*.ipa
+*.deb
+
+# Cloudflare local dev and private backup files
+.wrangler/
+.dev.vars
+cloudflare/wrangler.toml
+watch-history.json
+WatchLedger-pending-*.json

@@ -1,0 +1,26 @@
+services:
+  ledger:
+    build: ./server
+    environment:
+      LEDGER_USER: ${LEDGER_USER:-owner}
+      LEDGER_PASSWORD: ${LEDGER_PASSWORD:?Set a random viewer password in .env}
+      LEDGER_TOKEN: ${LEDGER_TOKEN:?Set a different random device token in .env}
+    volumes:
+      - ledger-data:/data
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      LEDGER_HOST: ${LEDGER_HOST:?Set your own DNS hostname in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+volumes:
+  ledger-data:
+  caddy-data:
+  caddy-config:
