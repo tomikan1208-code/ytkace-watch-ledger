@@ -29,7 +29,7 @@ cat > "$bundle/Info.plist" <<'PLIST'
 PLIST
 xcrun --sdk iphonesimulator clang++ -target "$arch-apple-ios15.0-simulator" -isysroot "$sdk" \
   -std=c++11 -fobjc-arc -fmodules -fmodules-cache-path="$tmp/modules" \
-  tests/ios-simulator-smoke.mm -framework Foundation -framework UIKit -framework Security -framework QuartzCore -o "$bundle/LedgerSmoke"
+  tests/ios-simulator-smoke.mm -framework Foundation -framework UIKit -framework Security -framework QuartzCore -framework CoreGraphics -o "$bundle/LedgerSmoke"
 sim="$(xcrun simctl list devices available -j | python3 -c '
 import json,sys
 items=json.load(sys.stdin)["devices"]
