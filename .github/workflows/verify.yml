@@ -21,9 +21,20 @@ jobs:
           git init -q "$src"
           git -C "$src" fetch -q --depth 1 https://github.com/itzzace/ytkace.git 585e6f4064ec6591ebc566b617f348db628cc9cc
           git -C "$src" checkout -q --detach FETCH_HEAD
-          python3 tests/check-ytkace-link.py "$src"
+          mkdir -p "$RUNNER_TEMP/sideloadly"
+          python3 tests/check-ytkace-link.py "$src" --output "$RUNNER_TEMP/sideloadly/YTKACE.dylib"
+          cp ios/replace-ytkace-dylib.py "$RUNNER_TEMP/sideloadly/"
+          (cd "$RUNNER_TEMP/sideloadly" && shasum -a 256 YTKACE.dylib replace-ytkace-dylib.py > SHA256SUMS.txt)
       - name: Exercise retention across iPhone Simulator relaunch
         run: sh tests/check-ios-simulator.sh
+      - name: Upload unsigned YTKACE test build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: YTKACE-1.1.9-Watch-Ledger-sideloadly
+          path: ${{ runner.temp }}/sideloadly/
+          retention-days: 30
+          if-no-files-found: error
   cloud-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -35,4 +46,5 @@ jobs:
         with:
           node-version: '24'
       - run: sh tests/run.sh
+      - run: python3 tests/test-replace-ytkace-dylib.py
       - run: node --test tests/cloudflare.test.mjs

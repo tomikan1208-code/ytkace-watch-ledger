@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import argparse
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,7 @@ def run(*args, **kw):
 def main():
     flags = argparse.ArgumentParser()
     flags.add_argument("upstream", type=Path, help="clean YTKACE v1.1.9 checkout; copied before patching")
+    flags.add_argument('--output', type=Path, help='copy the verified unsigned dylib here')
     args = flags.parse_args()
     root = args.upstream.resolve()
     rev = run("git", "-C", root, "rev-parse", "HEAD", capture_output=True).stdout.strip()
@@ -71,6 +73,8 @@ def main():
         symbols = run("xcrun", "nm", "-gU", output, capture_output=True).stdout
         if not all(symbol in symbols for symbol in ("WLStart", "WLActivate", "WLConfigure")):
             raise RuntimeError("Watch Ledger exports missing from YTKACE.dylib")
+        if args.output:
+            shutil.copyfile(output, args.output.resolve())
         print(f"Compiled and linked {len(paths)} sources into arm64 YTKACE.dylib including Watch Ledger; no app packaging or signing.")
 
 

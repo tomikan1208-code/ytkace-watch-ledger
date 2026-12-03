@@ -4,7 +4,7 @@
 
 再生画面を開いたことと、実際に再生したことを区別する。動画IDごとに、再生した動画内の範囲・倍速・再生実時間・前後へのシークを記録する。受信サーバーは専用アカウントで閲覧でき、JSONで全件を書き出せる。YouTubeアカウントとは別で、Googleのパスワード・Cookie・動画データは取り扱わない。
 
-**現在の状態：サーバー／判定ロジックはクラウドLinux上でテスト済み。AppleのiPhoneOS SDKで追加済みYTKACE v1.1.9のarm64ビルド、合成ログのiPhone Simulator再起動テストを確認済み。署名済みアプリ、実機、本番での認証済み送受信は未確認。元のYTKACEやiPhoneは変更していません。**
+**現在の状態：サーバー／判定ロジックはクラウドLinux上でテスト済み。AppleのiPhoneOS SDKで追加済みYTKACE v1.1.9のarm64ビルド、合成ログのiPhone Simulator再起動テストを確認済み。本番ダッシュボードのログインと表示を確認済み。署名済みアプリ、実機からの本番書き込みは未確認。元のYTKACEやiPhoneは変更していません。**
 
 ## 見つかった既存ツール
 
@@ -78,6 +78,18 @@ docker compose up -d --build
 ```
 
 この例ではCaddyがHTTPSを担当する。存在するHTTPSリバースプロキシを使う場合はバックエンドに直接インターネットから接続させない。SQLiteデータのボリュームを削除しない。継続利用なら `/export.json` または稼働中のSQLiteバックアップAPIでバックアップする。取り扱う視聴履歴は私的なデータなので、信頼できる自分のサーバーだけを使う。端末キーを漏らした場合はサーバーのキーを変更する。この試作に端末内でのキー変更画面はまだない。iPhone側で再設定が必要な場合、先に端末から書き出して、別の場所で読み込めると確認するまでアプリを削除しない。
+
+## Sideloadlyで実機テスト（Windows）
+
+1. [GitHub Actions](https://github.com/tomikan1208-code/ytkace-watch-ledger/actions/workflows/verify.yml) で main の成功した実行から `YTKACE-1.1.9-Watch-Ledger-sideloadly` をダウンロードして展開する（GitHubへのログインが必要、保存期間30日）。
+2. 手元にある、利用する権限のある [YTKACE v1.1.9](https://github.com/itzzace/ytkace/releases/tag/v1.1.9) のIPAを使う。対応するYouTubeベースは21.47.6（iOS 17以上）と21.33.6（iOS 16以上）。WindowsではPython 3で別名のIPAを作る。元のIPAは上書きされない。
+   ```powershell
+   py -3 .\replace-ytkace-dylib.py ".\元のYTKACE.ipa" ".\YTKACE.dylib" ".\YTKACE-Ledger-Test.ipa"
+   ```
+3. iPhoneをUSBでつなぎ、新しいIPAをSideloadlyに入れる。Advanced Optionsでアプリ名を `YTKACE Ledger Test` にし、Bundle IDは現在のYTKACEとは別（例：`org.watchledger.ytkace.test`）にして、Apple ID Sideloadで署名・インストールする。Tweak Injectionは使わない。空きのアプリ枠がなければ中断し、元のアプリを削除しない。 [Sideloadly公式ガイド](https://sideloadly.io/)
+4. テスト版の設定「視聴ログの同期」で自分のWorker URLと書き込み専用 `LEDGER_TOKEN` を登録する。閲覧パスワードは入れない。Wi-Fiで短い動画を1本再生し、動画を閉じてからダッシュボードを更新する。元アプリの設定やダウンロードはテスト版に引き継がれない。
+
+GitHubに公開するのは追加済みdylib・補助スクリプト・チェックサムだけ。YouTubeアプリ本体、IPA、署名情報は公開しない。Sideloadlyでの署名や、iPhoneでの起動と同期は実機での確認が必要。
 
 ## iOS用ソースの取り込み
 
