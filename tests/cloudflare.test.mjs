@@ -111,3 +111,109 @@ test('dashboard is private, serves video details, and rejects invalid filters', 
   assert.match(detail,/10秒/);
   assert.doesNotMatch(detail,/bbbbbbbbbbb/);
 });
+
+test('Unicode metadata round trips and is part of the replica proof', async t=>{
+  const c=setUp();t.after(c.close);
+  const d={id:'00000000-0000-0000-0000-000000000001',video:'aaaaaaaaaaa',started:1796230800000,revision:4,
+    events:[['open',0,0,0,0],['watch',0,10000,2000,5000],['end',10000,10000,0,0]],
+    title:'日本語/abc "題名" 😀',channel:'テスト <ch> & 🧪'};
+  const path='/api/v1/replica?id='+d.id+'&revision='+d.revision;
+  assert.equal((await c.fetch(write,'device',d)).status,204);
+  assert.equal((await c.fetch(write,'device',d)).status,204);
+  assert.equal((await c.fetch(write,'device',{...d,channel:"Different"})).status,409);
+  const headers=replica.replicaHeaders(d,'t'.repeat(40));
+  assert.equal(headers['X-WatchLedger-Digest'],'db39afd6ac2f82074bdce7bb09a9c1fcb3f0ed6f48d585b09cd7d8e2169d5ea6');
+  assert.equal((await c.fetch(path,'device',undefined,headers)).status,204);
+  assert.equal((await c.fetch(path,'device',undefined,replica.replicaHeaders({...d,channel:"Different"},'t'.repeat(40)))).status,404);
+  assert.deepEqual((await (await c.fetch(backup)).json()).sessions,[d]);
+});
+
+test('metadata only allows known bounded Unicode text fields', async t=>{
+  const c=setUp();t.after(c.close);
+  for(const value of [""," \ufeff　",null,true,17,["test"],"bad\nline","bad\u0085line","bad\ud800","😀".repeat(201)]) {
+    for(const key of ["title","channel"]) {
+      assert.equal((await c.fetch(write,'device',{...make(),[key]:value})).status,400);
+    }
+  }
+  assert.equal((await c.fetch(write,'device',{...make(),title:"😀".repeat(200)})).status,204);
+  assert.equal((await c.fetch(write,'device',{...make(),thumbnail:"https://bad.test/pixel"})).status,400);
+  assert.equal((await c.fetch(write,'device',{...make(),"title,video":"test",video:undefined})).status,400);
+});
+
+test('dashboard uses newest known labels for each field, escapes HTML and handles missing metadata', async t=>{
+  const c=setUp();t.after(c.close);
+  const old=make(), newer={...make(),started:old.started+60_000,title:'Fresh <script>alert("x")</script>',channel:'Studio & "friends"'};
+  const titleOnly={...make(),started:old.started+120_000,title:newer.title+"!"};
+  const recentBlank={...make(),started:old.started+180_000};
+  const unrelated={...make(),video:'bbbbbbbbbbb',started:old.started+240_000};
+  for(const d of [old,newer,titleOnly,recentBlank,unrelated]) assert.equal((await c.fetch(write,'device',d)).status,204);
+  const overview=await (await c.fetch('/?range=all')).text();
+  const escaped='Fresh &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;!';
+  assert.ok(overview.includes(escaped+'</a><small class="video-channel">Studio &amp; &quot;friends&quot;</small>'));
+  assert.match(overview,/>bbbbbbbbbbb<\/a>/); // Legacy ID fallback, including transitions.
+  assert.doesNotMatch(overview,/<script>|<img/);
+  const detail=await (await c.fetch('/?range=all&video=aaaaaaaaaaa')).text();
+  assert.ok(detail.includes(escaped+'</h1>'));
+  assert.ok(detail.includes('Studio &amp; &quot;friends&quot; · 動画ID: aaaaaaaaaaa'));
+});
+
+test('thumbnail is opt-in, viewer-only, bounded and does not pass through client credentials', async t=>{
+  const c=setUp();t.after(c.close);
+  const d=make();
+  assert.equal((await c.fetch(write,'device',d)).status,204);
+  const page='/?range=all&video='+d.video;
+  const image='/api/v1/thumbnail?video='+d.video;
+  const jpeg=Uint8Array.from([255,216,255,1,255,217]);
+  let upstream=()=>new Response(jpeg,{headers:{"Content-Type":"image/jpeg","Set-Cookie":"not-forwarded=1"}});
+  const requests=[];
+  t.mock.method(globalThis,'fetch',async (url, options)=>{
+    requests.push({url,options});return upstream();
+  });
+  const initial=await c.fetch(page);
+  assert.doesNotMatch(initial.headers.get('Content-Security-Policy'),/img-src/);
+  const initialHtml=await initial.text();
+  assert.match(initialHtml,/<button name="thumbnail" value="1">YouTubeのサムネイルを表示/);
+  assert.doesNotMatch(initialHtml,/<img|i\.ytimg\.com|\/api\/v1\/thumbnail/);
+  assert.equal((await c.fetch('/?thumbnail=1')).status,400);
+  assert.equal((await c.fetch(page+'&thumbnail=other')).status,400);
+  assert.equal((await c.fetch(image,'none')).status,401);
+  assert.equal((await c.fetch(image,'device')).status,401);
+  assert.equal((await c.fetch(image+'&video=bbbbbbbbbbb')).status,400);
+  assert.equal((await c.fetch(image+'%0A')).status,400);
+  assert.equal((await c.fetch('/api/v1/thumbnail?video=https%3A%2F%2Fother.test')).status,400);
+  assert.equal((await c.fetch(image,'viewer',undefined,{'Sec-Fetch-Site':'cross-site'})).status,403);
+  const preview=await c.fetch(page+'&thumbnail=1');
+  assert.equal(preview.headers.get('Referrer-Policy'),'no-referrer');
+  assert.match(preview.headers.get('Content-Security-Policy'),/img-src 'self'/);
+  const previewHtml=await preview.text();
+  assert.ok(previewHtml.includes(`src="${image}"`));
+  assert.match(previewHtml,/referrerpolicy="no-referrer"/);
+  assert.doesNotMatch(previewHtml,/i\.ytimg\.com/);
+  assert.equal(requests.length,0); // Opening pages is not itself an upstream fetch.
+  const result=await c.fetch(image,'viewer',undefined,{
+    'Sec-Fetch-Site':'same-origin',Referer:'https://example.test/private',Cookie:'private=1'});
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get('Content-Type'),'image/jpeg');
+  assert.equal(result.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(result.headers.get('Cross-Origin-Resource-Policy'),'same-origin');
+  assert.equal(result.headers.get('Set-Cookie'),null);
+  assert.deepEqual(new Uint8Array(await result.arrayBuffer()),jpeg);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].url,'https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg');
+  assert.deepEqual(requests[0].options.headers,{Accept:'image/jpeg'});
+  assert.equal(requests[0].options.redirect,'manual');
+  assert.equal(requests[0].options.cache,'no-store');
+  assert.equal(requests[0].options.referrerPolicy,'no-referrer');
+  assert.ok(requests[0].options.signal instanceof AbortSignal);
+  for (const fake of [
+    ()=>new Response('<script>bad</script>',{headers:{'Content-Type':'text/html'}}),
+    ()=>new Response('<script>bad</script>',{headers:{'Content-Type':'image/jpeg'}}),
+    ()=>new Response(jpeg,{headers:{'Content-Type':'image/jpeg','Content-Length':'1048577'}}),
+    ()=>new Response(new Uint8Array(1048577),{headers:{'Content-Type':'image/jpeg'}}),
+    ()=>new Response(null,{status:302,headers:{Location:'https://bad.test'}}),
+    ()=>{throw new Error('upstream timeout');},
+  ]) {
+    upstream=fake;
+    assert.equal((await c.fetch(image)).status,502);
+  }
+});

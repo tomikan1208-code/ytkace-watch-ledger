@@ -81,6 +81,17 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(self.request("/export.json",BEARER)[0],401)
         self.assertEqual(self.request("/api/v1/session",BEARER)[0],405)
 
+    def test_optional_metadata_is_persisted_and_escaped(self):
+        d={**session(),"title":'日本語/<script> "title" 😀',"channel":'a & b'}
+        self.assertEqual(self.put(d),204)
+        self.assertEqual(json.loads(self.request("/export.json")[1]),[d])
+        for route in ("/","/session/"+d["id"]):
+            page=self.request(route)[1].decode()
+            self.assertIn("日本語/&lt;script&gt; &quot;title&quot; 😀",page)
+            self.assertIn("a &amp; b",page)
+            self.assertNotIn("<script>",page)
+        self.assertEqual(self.put({**d,"revision":d["revision"]+1,"title":"😀"*201}),400)
+
     def test_retry_and_persistence(self):
         d=session()
         self.assertEqual(self.put(d),204)

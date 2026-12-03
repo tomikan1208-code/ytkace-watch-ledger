@@ -1,8 +1,12 @@
-import {dashboardOptions, pageHeaders, readForDashboard, renderDashboard} from "./dashboard.mjs";
+import {dashboardOptions, pageHeaders, readForDashboard, renderDashboard, thumbnailPageHeaders} from "./dashboard.mjs";
 const short = /^[A-Za-z0-9_-]{11}$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const secret = /^[A-Za-z0-9_-]{32,128}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
+const sessionFields = ["events","id","revision","started","video"];
+const canonicalFields = ["channel","events","id","revision","started","title","video"];
+const metadataValid = (s) => typeof s === "string" && s.length <= 400 && s.trim() !== "" &&
+  !/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(s) && [...s].length <= 200;
 const states = new Set(["open", "play", "pause", "unknown", "waiting", "end"]);
 const enc = new TextEncoder();
 const int = (x, min, max) => Number.isSafeInteger(x) && x >= min && x <= max;
@@ -15,7 +19,10 @@ function response(status, code = "", headers = {}) {
   });
 }
 export function valid(d) {
-  if (!d || typeof d !== "object" || Object.keys(d).sort().join() !== "events,id,revision,started,video") return false;
+  if (!d || typeof d !== "object" || Array.isArray(d) ||
+      !sessionFields.every((name) => Object.hasOwn(d,name)) ||
+      Object.keys(d).some((name) => !canonicalFields.includes(name)) ||
+      ["title","channel"].some((name) => Object.hasOwn(d,name) && !metadataValid(d[name]))) return false;
   if (!matches(uuid,d.id) || !matches(short,d.video) || !int(d.started,1577836800000,4102444800000) ||
       !int(d.revision,1,Number.MAX_SAFE_INTEGER) || !Array.isArray(d.events) ||
       !int(d.events.length,1,600) || d.events[0]?.[0] !== "open") return false;
@@ -36,7 +43,9 @@ async function secureEqual(a,b) {
   for(let j=0;j<x.length;j++) diff |= x[j]^y[j];
   return diff === 0;
 }
-const canonical = (d) => JSON.stringify(d,["events","id","revision","started","video"]);
+// Keep field order identical to clients' sorted-key UTF-8 JSON. Missing metadata
+// does not change the digest of a session written by an older client.
+const canonical = (d) => JSON.stringify(d,canonicalFields);
 const shaHex = async (s) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(s))),
   n=>n.toString(16).padStart(2,"0")).join("");
 async function payload(req) {
@@ -65,6 +74,44 @@ function dbError(e) {
   if (/daily.*(?:read|write).*limit|(?:read|write).*daily.*limit|too many requests/i.test(msg))
     return response(429,"daily_limit",{"Retry-After":"3600"});
   return response(503,"storage_unavailable",{"Retry-After":"30"});
+}
+const thumbnailMaxBytes = 1_048_576;
+async function fetchThumbnail(video) {
+  try {
+    // Do not forward request headers, credentials or the source page URL.
+    const upstream = await fetch(`https://i.ytimg.com/vi/${video}/hqdefault.jpg`, {
+      method:"GET", redirect:"manual", cache:"no-store", referrerPolicy:"no-referrer", signal:AbortSignal.timeout(5000),
+      headers:{Accept:"image/jpeg"},
+    });
+    if (upstream.status !== 200 || upstream.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "image/jpeg" ||
+        Number(upstream.headers.get("Content-Length")) > thumbnailMaxBytes || !upstream.body) {
+      if (upstream.body) await upstream.body.cancel();
+      return response(502,"thumbnail_unavailable");
+    }
+    const reader = upstream.body.getReader();
+    const chunks = [];
+    let length = 0;
+    try {
+      for (;;) {
+        const {done,value} = await reader.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > thumbnailMaxBytes) {
+          await reader.cancel();
+          return response(502,"thumbnail_unavailable");
+        }
+        chunks.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk,offset); offset += chunk.byteLength; }
+    if (length < 4 || bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255)
+      return response(502,"thumbnail_unavailable");
+    return new Response(bytes,{headers:{"Content-Type":"image/jpeg","Cache-Control":"private, no-store",
+      "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
+      "Cross-Origin-Resource-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; sandbox"}});
+  } catch { return response(502,"thumbnail_unavailable"); }
 }
 const UPSERT = `INSERT INTO sessions (id,video,started,revision,body) VALUES (?,?,?,?,?)
   ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, body=excluded.body
@@ -119,6 +166,13 @@ export default {
   if(!auth.startsWith("Basic ") || !(await secureEqual(auth.slice(6),btoa(account+":"+password))))
     return response(401,"read_auth",{"WWW-Authenticate":'Basic realm="Private watch ledger", charset="UTF-8"'});
   if(req.method!=="GET") return response(405,"method",{Allow:"GET"});
+  if(u.pathname==="/api/v1/thumbnail") {
+    const video=u.searchParams.get("video"), fetchSite=req.headers.get("Sec-Fetch-Site");
+    if(!matches(short,video) || video.length!==11 || u.searchParams.getAll("video").length!==1)
+      return response(400,"invalid_video");
+    if(fetchSite && fetchSite!=="same-origin") return response(403,"thumbnail_same_origin_only");
+    return fetchThumbnail(video);
+  }
   if(u.pathname==="/api/v1/backup") {
     const at=Number(u.searchParams.get("after")||"0"), id=u.searchParams.get("id")||"";
     const size=Number(u.searchParams.get("limit")||"50");
@@ -139,7 +193,8 @@ export default {
     const options=dashboardOptions(u);
     if(!options) return response(400,"invalid_dashboard_filter");
     try {
-      return new Response(renderDashboard(options,await readForDashboard(db,options)),{headers:pageHeaders});
+      return new Response(renderDashboard(options,await readForDashboard(db,options)),
+        {headers: options.thumbnail ? thumbnailPageHeaders : pageHeaders});
     } catch(e) { return dbError(e); }
   }
   return response(404,"not_found");

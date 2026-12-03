@@ -15,6 +15,10 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 UUID_RE = re.compile(r"[0-9a-f-]{36}")
 STATES = {"open", "play", "pause", "waiting", "unknown", "end"}
+REQUIRED_SESSION_FIELDS = {"id", "video", "started", "revision", "events"}
+OPTIONAL_SESSION_FIELDS = {"title", "channel"}
+INVALID_METADATA = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+BLANK_METADATA = re.compile(r"[\s\ufeff]*")
 
 def integer(value, lo, hi):
     if type(value) is not int or not lo <= value <= hi:
@@ -22,8 +26,13 @@ def integer(value, lo, hi):
     return value
 
 def validate(d):
-    if not isinstance(d, dict) or set(d) != {"id", "video", "started", "revision", "events"}:
+    if not isinstance(d, dict) or not REQUIRED_SESSION_FIELDS <= set(d) <= (REQUIRED_SESSION_FIELDS | OPTIONAL_SESSION_FIELDS):
         raise ValueError("invalid session")
+    for field in OPTIONAL_SESSION_FIELDS & set(d):
+        value = d[field]
+        if (not isinstance(value, str) or len(value) > 200 or BLANK_METADATA.fullmatch(value)
+            or INVALID_METADATA.search(value)):
+            raise ValueError("invalid metadata")
     if not isinstance(d["id"], str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", d["id"]):
         raise ValueError("invalid session id")
     if not isinstance(d["video"], str) or not ID_RE.fullmatch(d["video"]):
@@ -63,6 +72,10 @@ def when(stamp):
 
 def render(rows, detail=None, next_before=None, older_at=None, video=""):
     safe = html.escape
+    def label(d):
+        return safe(d.get("title", d["video"]))
+    def channel(d):
+        return f' · {safe(d["channel"])}' if "channel" in d else ""
     def desc(d):
         watch = [e for e in d["events"] if e[0] == "watch"]
         return f'{duration(sum(e[4] for e in watch))} 視聴 / 動画内 {duration(sum(e[2]-e[1] for e in watch))} / シーク {sum(e[0]=="seek" for e in d["events"])}回'
@@ -76,7 +89,7 @@ def render(rows, detail=None, next_before=None, older_at=None, video=""):
     if detail:
         d = detail
         v = d["video"]
-        out.append(f'<article><a href="https://www.youtube.com/watch?v={v}" rel="noreferrer">{v}</a><p>{when(d["started"])}</p><p>{desc(d)}</p></article>')
+        out.append(f'<article><a href="https://www.youtube.com/watch?v={v}" rel="noreferrer">{label(d)}</a><small>{channel(d)}</small><p>{when(d["started"])}</p><p>{desc(d)}</p></article>')
         out.append('<table><thead><tr><th>記録</th><th>動画内の位置</th><th>実時間</th></tr></thead><tbody>')
         names = {"open":"記録開始","play":"再生","pause":"一時停止","waiting":"バッファ待ち","unknown":"判定不能","end":"記録終了"}
         for kind, a, b, speed, wall in d["events"]:
@@ -90,7 +103,7 @@ def render(rows, detail=None, next_before=None, older_at=None, video=""):
         if not rows:
             out.append("<article>視聴ログはまだありません。</article>")
         for d in rows:
-            out.append(f'<article><a href="/session/{d["id"]}">{d["video"]}</a> <small>{when(d["started"])}</small><p>{desc(d)}</p></article>')
+            out.append(f'<article><a href="/session/{d["id"]}">{label(d)}</a><small>{channel(d)} · {when(d["started"])}</small><p>{desc(d)}</p></article>')
         if next_before:
             out.append(f'<a href="/?before={next_before}&amp;at={older_at}&amp;video={safe(video)}">古いログへ</a>')
     return ("".join(out) + "</main></html>").encode()

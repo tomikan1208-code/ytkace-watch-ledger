@@ -15,7 +15,6 @@ const req=deps?createRequire(resolve(deps,"package.json")):require;
 const {Miniflare}=req("miniflare");
 const root=resolve(__dirname,".."), fixtures=join(root,"cloudflare");
 const password="p".repeat(40),token="t".repeat(40);
-const basic="Basic "+Buffer.from("owner:"+password).toString("base64");
 const write={Authorization:"Bearer "+token,"Content-Type":"application/json"};
 
 async function makeWorker() {
@@ -65,7 +64,13 @@ async function browserCheck(base) {
     const {chromium}=req("playwright-core");
     const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});
     try {
-        const page=await browser.newPage({viewport:{width:390,height:844},extraHTTPHeaders:{Authorization:basic}});
+        const page=await browser.newPage({viewport:{width:390,height:844},httpCredentials:{username:"owner",password,origin:base}});
+        const thumbnailRequests=[];
+        await page.route(url=>url.origin===base && url.pathname==="/api/v1/thumbnail",async route=>{
+            thumbnailRequests.push(route.request());
+            await route.fulfill({status:200,contentType:"image/gif",
+                body:Buffer.from("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=","base64")});
+        });
         const result=await page.goto(base+"/?range=all");
         assert.equal(result.status(),200);
         assert.equal(await page.getByRole("heading",{name:"視聴ログの統計"}).count(),1);
@@ -76,8 +81,22 @@ async function browserCheck(base) {
         await page.getByLabel("集計期間").selectOption("90");
         await page.getByRole("button",{name:"表示",exact:true}).click();
         assert.match(page.url(),/range=90/);
-        assert.equal(await page.getByRole("heading",{name:"動画 aaaaaaaaaaa",exact:true}).count(),1);
-        console.log("390px Chromium: dashboard, video details and period controls passed");
+        assert.equal(await page.getByRole("heading",{name:/aaaaaaaaaaa/}).count(),1);
+        assert.equal(thumbnailRequests.length,0);
+        const detail=await page.goto(base+"/?range=all&video=bbbbbbbbbbb");
+        assert.equal(detail.status(),200);
+        assert.equal(await page.getByRole("heading",{name:'日本語 / "<動画>" 😀',exact:true}).count(),1);
+        assert.equal(await page.getByText(/実験チャンネル/).count(),1);
+        assert.equal(thumbnailRequests.length,0);
+        await page.getByRole("button",{name:"YouTubeのサムネイルを表示",exact:true}).click();
+        const image=page.getByRole("img",{name:"YouTubeサムネイル"});
+        await image.waitFor();
+        await page.waitForFunction(()=>document.querySelector('img[alt="YouTubeサムネイル"]')?.complete);
+        assert.equal(thumbnailRequests.length,1);
+        const [request]=thumbnailRequests;
+        assert.equal(request.url(),base+"/api/v1/thumbnail?video=bbbbbbbbbbb");
+        assert.equal(request.headers().referer,undefined);
+        console.log("390px Chromium: detail, period controls, escaped metadata and opted-in thumbnail passed");
     } finally {await browser.close();}
 }
 (async()=>{
@@ -98,6 +117,7 @@ async function browserCheck(base) {
         const previous=await readFile(backup);
         for(let i=1;i<=51;++i){
             const d={...a,id:randomUUID(),video:"bbbbbbbbbbb",started:now+i*60_000,events:[["open",0,0,0,0]]};
+            if(i===51){ d.title='日本語 / "<動画>" 😀'; d.channel="実験チャンネル"; }
             assert.equal((await send(d)).status,204);
         }
         source.breakPage(true);
@@ -112,6 +132,10 @@ async function browserCheck(base) {
         const targetFile=join(tmp,"restored.json");
         assert.equal(await pc("pull",target.base,targetFile),52);
         assert.deepEqual(JSON.parse(await readFile(targetFile)).sessions,JSON.parse(await readFile(backup)).sessions);
+        const stored=JSON.parse(await readFile(targetFile)).sessions;
+        assert.equal(stored.find(s=>s.title)?.title,'日本語 / "<動画>" 😀');
+        assert.equal(stored.find(s=>s.title)?.channel,"実験チャンネル");
+        assert.equal(stored.find(s=>s.video==="aaaaaaaaaaa")?.title,undefined);
         await browserCheck(source.base);
         console.log("Lost 204 + retry, interrupted paginated PC backup, restore twice and 52 exact replicas passed");
     } finally {

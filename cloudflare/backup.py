@@ -13,6 +13,11 @@ from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+REQUIRED_SESSION_FIELDS = {"id", "video", "started", "revision", "events"}
+OPTIONAL_SESSION_FIELDS = {"title", "channel"}
+INVALID_METADATA = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+BLANK_METADATA = re.compile(r"[\s\ufeff]*")
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -50,7 +55,7 @@ def save_atomic(path, bundle):
             os.unlink(temporary)
 
 def session_key(d):
-    if (not isinstance(d, dict) or set(d) != {"id", "video", "started", "revision", "events"}
+    if (not isinstance(d, dict) or not REQUIRED_SESSION_FIELDS <= set(d) <= (REQUIRED_SESSION_FIELDS | OPTIONAL_SESSION_FIELDS)
         or not isinstance(d["id"], str)
         or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", d["id"])
         or not isinstance(d["video"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", d["video"])
@@ -58,6 +63,11 @@ def session_key(d):
         or type(d["revision"]) is not int or not 1 <= d["revision"] < 2**53
         or not isinstance(d["events"], list) or not 1 <= len(d["events"]) <= 600):
         raise ValueError("Invalid session in backup")
+    for field in OPTIONAL_SESSION_FIELDS & set(d):
+        value = d[field]
+        if (not isinstance(value, str) or len(value) > 200 or BLANK_METADATA.fullmatch(value)
+            or INVALID_METADATA.search(value)):
+            raise ValueError("Invalid metadata in backup")
     for i, event in enumerate(d["events"]):
         if (not isinstance(event, list) or len(event) != 5
             or not isinstance(event[0], str)
@@ -140,7 +150,7 @@ def verify(base,path,token):
     checked=missing=0
     for d in load(path)["sessions"]:
         query=urlencode({"id":d["id"],"revision":d["revision"]})
-        canonical=json.dumps(d,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
+        canonical=json.dumps(d,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
         req=Request(base+"/api/v1/replica?"+query,headers={
             "Authorization":"Bearer "+token,"X-WatchLedger-Video":d["video"],
             "X-WatchLedger-Started":str(d["started"]),

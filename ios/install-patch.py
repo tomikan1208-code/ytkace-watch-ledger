@@ -20,7 +20,8 @@ edits = {
         ('    YTKACELastPlayerController = receiver;\n\n    if (!YTKACESponsorBlockEnabled()) {',
          '''    YTKACELastPlayerController = receiver;
     WLActivate(receiver, YTKACEVideoIDFromObject(video) ?:
-               YTKACEVideoIDFromObject(playbackData) ?: YTKACEVideoIDFromObject(receiver));
+               YTKACEVideoIDFromObject(playbackData) ?: YTKACEVideoIDFromObject(receiver),
+               video, playbackData, YTKACECachedPlayerResponse);
 
     if (!YTKACESponsorBlockEnabled()) {''')],
     "Tweak/Settings/NativeSettingsEntry.mm": [
@@ -87,7 +88,8 @@ for name, replacements in edits.items():
     file = root / name
     content = original = file.read_text()
     if name.endswith("SponsorHooks.mm"):
-        content = '#import "../../PrivateWatchLedger/WatchLedger.h"\n' + content
+        content = ('#import "../../PrivateWatchLedger/WatchLedger.h"\n'
+                   '#import "../Downloads/SABRDownloader.h"\n' + content)
     if "PrivateWatchLedger/WatchLedger" in original or "WLActivate(receiver" in original:
         parser.error(f"already patched: {name}")
     for old, new in replacements:

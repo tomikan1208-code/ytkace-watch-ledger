@@ -8,6 +8,35 @@ static NSURL *doc(NSString *name) {
 static void require(BOOL ok, NSString *message) {
     if (!ok) @throw [NSException exceptionWithName:@"RetentionTest" reason:message userInfo:nil];
 }
+@interface LedgerSmokeVideo : NSObject
+@property (nonatomic, copy) NSString *videoId;
+@property (nonatomic, copy) NSString *videoTitle;
+@property (nonatomic, copy) NSString *channelTitle;
+@end
+@implementation LedgerSmokeVideo
+@end
+
+static id SmokeCachedResponse(NSString *video) {
+    return [video isEqual:@"aaaaaaaaaaa"] ?
+        @{@"playerData":@{@"videoDetails":@{@"videoId":video,@"author":@"番組/Ch"}}} : nil;
+}
+static void CheckMetadataDigest() {
+    NSMutableDictionary *record=[@{@"id":@"11111111-1111-1111-1111-111111111111",
+        @"video":@"aaaaaaaaaaa",@"started":@1735689600000LL,@"revision":@1,
+        @"events":@[@[@"open",@0,@0,@0,@0]]} mutableCopy];
+    require([WLContentDigest(record) isEqual:@"719b8555233456f2114f2204715be51ac9d1f0390df6df0076a98015eceecb48"],
+            @"legacy canonical digest changed");
+    record[@"title"]=@"試聴/😀 \"test\" \\ after";
+    record[@"channel"]=@"番組/Ch";
+    require([WLContentDigest(record) isEqual:@"ae901283634e284482f429b2ef0248e48806a3d381b4fe73d63a0b76bbe7b2fa"],
+            @"canonical digest disagrees with worker JSON.stringify");
+    NSDictionary *workerFixture=@{@"id":@"00000000-0000-0000-0000-000000000001",
+        @"video":@"aaaaaaaaaaa",@"started":@1796230800000LL,@"revision":@4,
+        @"events":@[@[@"open",@0,@0,@0,@0],@[@"watch",@0,@10000,@2000,@5000],@[@"end",@10000,@10000,@0,@0]],
+        @"title":@"日本語/abc \"題名\" 😀",@"channel":@"テスト <ch> & 🧪"};
+    require([WLContentDigest(workerFixture) isEqual:@"db39afd6ac2f82074bdce7bb09a9c1fcb3f0ed6f48d585b09cd7d8e2169d5ea6"],
+            @"shared Worker/Python/iOS golden payload digest changed");
+}
 @interface LedgerSmokeDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
@@ -28,8 +57,32 @@ static void require(BOOL ok, NSString *message) {
         require(WLStorageOK,@"cannot open store");
         if ([phase isEqual:@"write"]) {
             require(!WLQueue.count && !WLArchive.count,@"store was not empty");
+            CheckMetadataDigest();
+            NSMutableString *emoji=[NSMutableString new];
+            for (NSUInteger n=0;n<200;++n) [emoji appendString:@"😀"];
+            NSString *longValue=[NSString stringWithFormat:@"  %@😀x  ",emoji];
+            require([WLMetadataText(longValue) isEqual:emoji],@"metadata exceeded Unicode limit or split a scalar");
+            require([WLMetadataText(@" \t\n ") length]==0,@"blank metadata accepted");
+            require([WLMetadataText(@" タイトル\n改行\x7F チャンネル ") isEqual:@"タイトル 改行  チャンネル"],
+                    @"control characters were not sanitized");
+            WLVideo=@"aaaaaaaaaaa";
             WLBegin(@"aaaaaaaaaaa",0);
             require(WLCurrent!=nil,@"cannot start recording");
+            long long firstRevision=[WLCurrent[@"revision"] longLongValue];
+            WLFindMetadata(@{@"contentPlayerResponse":@{@"videoDetails":@{
+                @"videoId":@"bbbbbbbbbbb",@"title":@"wrong video",@"author":@"wrong channel"}}},
+                @{@"videoId":@"aaaaaaaaaaa",@"videoDetails":@{@"title":@"unattributed"}},nil);
+            require(!WLCurrent[@"title"] && !WLCurrent[@"channel"],@"metadata from unmatched model attached");
+            LedgerSmokeVideo *video=[LedgerSmokeVideo new];
+            video.videoId=WLVideo; video.videoTitle=@" 試聴/😀 \"test\" \\ after ";
+            WLFindMetadata(nil,video,nil);
+            require([WLCurrent[@"title"] isEqual:@"試聴/😀 \"test\" \\ after"] && !WLCurrent[@"channel"],
+                    @"late exact-ID title missing");
+            WLResponseCache=SmokeCachedResponse;
+            WLFindMetadata(nil,nil,nil);
+            require([WLCurrent[@"channel"] isEqual:@"番組/Ch"],@"cached exact-ID channel missing");
+            WLCheckpoint();
+            require([WLCurrent[@"revision"] longLongValue]>firstRevision,@"metadata did not bump revision");
             WLEvent(@"watch",0,10000,2000,5000);
             WLClose();
             NSString *sid=WLQueue.allKeys.firstObject;
@@ -43,6 +96,7 @@ static void require(BOOL ok, NSString *message) {
             WLAcknowledge(sid,payload);
             require(!WLQueue[sid] && WLArchive[sid]==payload,@"confirmed log not stored on the phone");
             WLBegin(@"bbbbbbbbbbb",0);
+            require(!WLCurrent[@"title"] && !WLCurrent[@"channel"],@"video transition leaked old metadata");
             WLClose();
             require(WLQueue.count==1 && WLArchive.count==1,@"next pending not retained");
         } else if ([phase isEqual:@"read"]) {
@@ -50,6 +104,8 @@ static void require(BOOL ok, NSString *message) {
             NSDictionary *sent=WLArchive.allValues.firstObject, *pending=WLQueue.allValues.firstObject;
             require([sent[@"video"] isEqual:@"aaaaaaaaaaa"] && [pending[@"video"] isEqual:@"bbbbbbbbbbb"],@"bad history split");
             require([sent[@"events"][1] isEqual:@[@"watch",@0,@10000,@2000,@5000]],@"playback interval changed");
+            require([sent[@"title"] isEqual:@"試聴/😀 \"test\" \\ after"] &&
+                    [sent[@"channel"] isEqual:@"番組/Ch"] && !pending[@"title"],@"metadata not preserved after relaunch");
         } else require(NO,@"unknown phase");
     } @catch (NSException *exc) { result=exc.reason; }
     [result writeToURL:doc([phase stringByAppendingString:@".txt"]) atomically:YES encoding:NSUTF8StringEncoding error:nullptr];

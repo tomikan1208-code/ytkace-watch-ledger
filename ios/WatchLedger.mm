@@ -13,6 +13,9 @@ static BOOL WLManualDrain;
 static NSString *const WLKey = @"net.watchledger.private-device";
 static __weak id WLPlayer;
 static NSString *WLVideo;
+static NSString *WLTitle, *WLChannel;
+static WLCachedResponse WLResponseCache;
+static long long WLMetadataUntil, WLNextMetadata;
 static NSString *WLEndpoint, *WLToken;
 static NSMutableDictionary *WLCurrent;
 static NSMutableArray *WLEvents;
@@ -58,8 +61,9 @@ static NSString *WLTokenFingerprint() {
     return [[NSData dataWithBytes:out length:sizeof(out)] base64EncodedStringWithOptions:0];
 }
 static NSString *WLContentDigest(NSDictionary *session) {
-    // The persisted payload has fixed ASCII keys and integer arrays. Match Worker's canonical order.
-    NSData *bytes = [NSJSONSerialization dataWithJSONObject:session options:NSJSONWritingSortedKeys error:nullptr];
+    // Match the Worker's sorted keys and unescaped slashes, including optional Unicode text.
+    NSData *bytes = [NSJSONSerialization dataWithJSONObject:session
+        options:NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes error:nullptr];
     if (!bytes) return nil;
     unsigned char sum[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, sum);
@@ -424,6 +428,108 @@ static id WLObject(id obj, NSString *name) {
     const char *type = [obj methodSignatureForSelector:key].methodReturnType;
     return type && *type == '@' ? ((id(*)(id,SEL))objc_msgSend)(obj,key) : nil;
 }
+static id WLMetadataValue(id obj, NSString *key) {
+    if ([obj isKindOfClass:NSDictionary.class]) return ((NSDictionary *)obj)[key];
+    @try {
+        return WLObject(obj,key);
+    } @catch (__unused NSException *e) {
+        return nil;
+    }
+}
+static NSString *WLMetadataText(id value) {
+    if (![value isKindOfClass:NSString.class]) return nil;
+    NSString *raw = value;
+    // Cut at most 200 Unicode scalars, not UTF-16 units, so emoji survive intact.
+    NSMutableString *clean = [NSMutableString new];
+    NSCharacterSet *spacing = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSUInteger start = 0;
+    // Bound even all-whitespace/untrusted model fields and never retain their object.
+    NSUInteger bound = MIN(raw.length, 2048);
+    while (start < bound && [spacing characterIsMember:[raw characterAtIndex:start]]) ++start;
+    for (NSUInteger i=start, scalars=0; i<bound && scalars<200; ++i) {
+        unichar first = [raw characterAtIndex:i];
+        if (first >= 0xD800 && first <= 0xDBFF) {
+            if (i+1 >= bound) break;
+            unichar last = [raw characterAtIndex:i+1];
+            if (last < 0xDC00 || last > 0xDFFF) continue;
+            [clean appendString:[raw substringWithRange:NSMakeRange(i,2)]];
+            ++i;
+        } else if (first >= 0xDC00 && first <= 0xDFFF) {
+            continue;
+        } else if (first < 0x20 || (first >= 0x7F && first <= 0x9F) ||
+                   first == 0x2028 || first == 0x2029 || first == 0xFEFF) {
+            [clean appendString:@" "];
+        } else {
+            [clean appendString:[raw substringWithRange:NSMakeRange(i,1)]];
+        }
+        ++scalars;
+    }
+    NSString *trimmed = [clean stringByTrimmingCharactersInSet:spacing];
+    return trimmed.length ? trimmed : nil;
+}
+static NSString *WLMetadataFirstText(id node, NSArray<NSString *> *keys) {
+    for (NSString *key in keys) {
+        NSString *value = WLMetadataText(WLMetadataValue(node,key));
+        if (value.length) return value;
+    }
+    return nil;
+}
+static BOOL WLMetadataMatchesVideo(id node, NSString *video) {
+    BOOL matched = NO;
+    // Accept metadata only from the same node as an exact video ID. A wrapper,
+    // player, or mutable cache may still hold a different video after a switch.
+    for (NSString *key in @[@"videoID",@"videoId"]) {
+        id value = WLMetadataValue(node,key);
+        if (![value isKindOfClass:NSString.class] || ![value length]) continue;
+        if (![value isEqualToString:video]) return NO;
+        matched = YES;
+    }
+    return matched;
+}
+static void WLMetadataSearch(id node, NSString *video, NSMutableDictionary *found,
+                             NSHashTable *visited, NSUInteger depth) {
+    if (!node || depth>4 || visited.count>=32 || (found[@"title"] && found[@"channel"]) ||
+        [visited containsObject:node] || [node isKindOfClass:NSString.class]) return;
+    [visited addObject:node];
+    // Prefer the model's videoDetails over optional labels on broader nodes.
+    WLMetadataSearch(WLMetadataValue(node,@"videoDetails"),video,found,visited,depth+1);
+    if ((!found[@"title"] || !found[@"channel"]) && WLMetadataMatchesVideo(node,video)) {
+        if (!found[@"title"]) {
+            NSString *value=WLMetadataFirstText(node,@[@"title",@"videoTitle",@"headline"]);
+            if (value) found[@"title"]=value;
+        }
+        if (!found[@"channel"]) {
+            NSString *value=WLMetadataFirstText(node,@[@"author",@"channelTitle",@"ownerChannelName"]);
+            if (value) found[@"channel"]=value;
+        }
+    }
+    for (NSString *key in @[@"contentPlayerResponse",@"playerResponse",@"playerData",
+                            @"playerResponseData",@"activeVideo"]) {
+        if (found[@"title"] && found[@"channel"]) break;
+        WLMetadataSearch(WLMetadataValue(node,key),video,found,visited,depth+1);
+    }
+}
+static void WLApplyMetadata() {
+    if (!WLCurrent || ![WLCurrent[@"video"] isEqual:WLVideo]) return;
+    if (WLTitle && !WLCurrent[@"title"]) { WLCurrent[@"title"]=WLTitle; WLSaved=NO; }
+    if (WLChannel && !WLCurrent[@"channel"]) { WLCurrent[@"channel"]=WLChannel; WLSaved=NO; }
+}
+static void WLFindMetadata(id player, id videoInfo, id playbackData) {
+    if ((WLTitle && WLChannel) || !WLVideo.length) return;
+    NSMutableDictionary *found = [NSMutableDictionary new];
+    if (WLTitle) found[@"title"]=WLTitle;
+    if (WLChannel) found[@"channel"]=WLChannel;
+    NSHashTable *visited = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+    WLMetadataSearch(videoInfo,WLVideo,found,visited,0);
+    WLMetadataSearch(playbackData,WLVideo,found,visited,0);
+    if (WLResponseCache && (!found[@"title"] || !found[@"channel"])) {
+        // This callback only reads YTKACE's existing in-memory playback cache.
+        WLMetadataSearch(WLResponseCache(WLVideo),WLVideo,found,visited,0);
+    }
+    WLMetadataSearch(player,WLVideo,found,visited,0);
+    WLTitle = found[@"title"]; WLChannel = found[@"channel"];
+    WLApplyMetadata();
+}
 static int WLRate(id obj, int depth) {
     if (!obj || depth>2) return 0;
     for (NSString *key in @[@"playbackRate",@"currentPlaybackRate",@"rate"]) {
@@ -471,6 +577,7 @@ static void WLBegin(NSString *video, long long pos) {
     if (!WLStorageOK || !WLToken.length || WLPaused() || WLWriteFailed || WLPressure()==Pressure::Stop) return;
     WLCurrent = [@{@"id":NSUUID.UUID.UUIDString.lowercaseString, @"video":video,
                   @"started":@(llround(NSDate.date.timeIntervalSince1970*1000)), @"revision":@0} mutableCopy];
+    WLApplyMetadata();
     WLEvents = [NSMutableArray new];
     WLEvent(@"open",pos,pos,0,0);
     WLCheckpoint();
@@ -493,6 +600,10 @@ static void WLTick() {
             WLHasLast=NO;
             WLState=nil;
         } else {
+            if ((!WLTitle || !WLChannel) && now >= WLNextMetadata && now <= WLMetadataUntil) {
+                WLNextMetadata = now+1000;
+                WLFindMetadata(player,nil,nil);
+            }
             if (!WLCurrent) WLBegin(WLVideo,pos);
             if (WLCurrent) {
                 double nativeState = WLNumber(player,@"playerState");
@@ -549,9 +660,9 @@ void WLStart(void) {
         WLInit(); WLStartTimer(); WLSync();
     });
 }
-void WLActivate(id player, NSString *video) {
+void WLActivate(id player, NSString *video, id videoInfo, id playbackData, WLCachedResponse cachedResponse) {
     if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(), ^{ WLActivate(player,video); });
+        dispatch_async(dispatch_get_main_queue(), ^{ WLActivate(player,video,videoInfo,playbackData,cachedResponse); });
         return;
     }
     WLInit();
@@ -560,9 +671,16 @@ void WLActivate(id player, NSString *video) {
     if (WLNumber(player,@"isPlayingAd")==1) { WLHasLast=NO; WLState=nil; return; }
     if (!WLMatches(video,@"\\A[A-Za-z0-9_-]{11}\\z")) return;
     WLStartTimer();
-    if (player==WLPlayer && [video isEqualToString:WLVideo]) return;
+    WLResponseCache=cachedResponse;
+    if (player==WLPlayer && [video isEqualToString:WLVideo]) {
+        WLFindMetadata(player,videoInfo,playbackData);
+        return;
+    }
     WLClose();
     WLPlayer=player; WLVideo=[video copy];
+    WLTitle=nil; WLChannel=nil;
+    WLNextMetadata=WLNow()+1000; WLMetadataUntil=WLNextMetadata+14000;
+    WLFindMetadata(player,videoInfo,playbackData);
     WLBegin(video,MAX(0,WLPosition(player)));
     WLSync();
 }

@@ -6,18 +6,22 @@ const { replicaHeaders }=require("./replica_helpers.cjs");
 const { randomUUID }=require('node:crypto');
 
 const source=process.env.MINIFLARE_ROOT;
-const { Miniflare }=source ? createRequire(resolve(source,'package.json'))('miniflare') : require('miniflare');
+const load=source ? createRequire(resolve(source,'package.json')) : require;
+const { Miniflare }=load('miniflare');
+const { MockAgent }=load('undici');
 (async () => {
  const here=resolve(__dirname,'../cloudflare');
  const token='t'.repeat(40), password='p'.repeat(40);
+ const fetchMock=new MockAgent();
+ fetchMock.disableNetConnect();
  const mf=new Miniflare({modules:true,scriptPath:resolve(here,'worker.mjs'),
-   compatibilityDate:'2026-07-30', d1Databases:['DB'],
+   compatibilityDate:'2026-07-30', d1Databases:['DB'],fetchMock,
    bindings:{LEDGER_USER:'owner',LEDGER_TOKEN:token,LEDGER_PASSWORD:password}});
  try {
   const db=await mf.getD1Database("DB");
   const ddl=readFileSync(resolve(here,'migrations/0001_sessions.sql'),'utf8');
   await db.batch(ddl.split(';').map(s=>s.trim()).filter(Boolean).map(s=>db.prepare(s)));
-  const d={id:randomUUID(),video:"aaaaaaaaaaa",started:1796230800000,revision:1,
+  const d={id:randomUUID(),video:"aaaaaaaaaaa",started:1796230800000,revision:1,title:"日本語/abc 😀",channel:"チャンネル",
     events:[["open",0,0,0,0],["watch",0,10000,2000,5000]]};
   const push=(data)=>mf.dispatchFetch('https://example.test/api/v1/session',{
     method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify(data)});
@@ -37,7 +41,17 @@ const { Miniflare }=source ? createRequire(resolve(source,'package.json'))('mini
   assert.equal((await check(3)).status,404);
   const ui=await mf.dispatchFetch('https://example.test/?range=all&video='+d.video,{
     headers:{Authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
-  assert.equal(ui.status,200); assert.match(await ui.text(),/視聴セッション/);
-  console.log('Cloudflare local Worker, D1, replica and dashboard passed');
- } finally { await mf.dispose(); }
+  assert.equal(ui.status,200); const html=await ui.text();
+  assert.match(html,/視聴セッション/); assert.match(html,/日本語\/abc 😀/); assert.doesNotMatch(html,/<img /);
+  const bytes=Buffer.from([255,216,255,1,255,217]);
+  fetchMock.get('https://i.ytimg.com').intercept({method:'GET',path:'/vi/'+d.video+'/hqdefault.jpg',
+      headers:{Accept:'image/jpeg'},})
+    .reply(200,bytes,{headers:{'Content-Type':'image/jpeg'}});
+  const thumb=await mf.dispatchFetch('https://example.test/api/v1/thumbnail?video='+d.video,{
+    headers:{Authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
+  assert.equal(thumb.status,200);
+  assert.deepEqual(Buffer.from(await thumb.arrayBuffer()),bytes);
+  fetchMock.assertNoPendingInterceptors();
+  console.log('Cloudflare local Worker, D1, replica, dashboard and thumbnail proxy passed');
+ } finally { await mf.dispose(); await fetchMock.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1;});

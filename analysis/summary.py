@@ -33,6 +33,12 @@ def summarize(sessions, offset_minutes=540, max_gap_minutes=30, video=None):
         dt = (EPOCH + timedelta(milliseconds=start)).astimezone(zone)
         day = dt.date().isoformat()
         t = totals.setdefault(v, {"watch_ms": 0, "travel_ms": 0, "played": 0, "opened_only": 0})
+        # Records are ordered from oldest to newest. Empty or missing metadata
+        # never erases a previously observed label.
+        for key in ("title", "channel"):
+            value = s.get(key)
+            if isinstance(value, str) and value.strip():
+                t[key] = value
         wall = travel = 0
         for kind, a, b, rate, duration in s["events"]:
             if kind != "watch":
