@@ -51,3 +51,8 @@ npx wrangler@4 secret put LEDGER_TOKEN
 設定が揃うまでWorkerは503を返し、閲覧・記録はできない。デプロイ時に出たHTTPS URLをブラウザで開き、ユーザー名（既定 `owner`）と閲覧パスワードでログイン。記録アプリへは同じURLと書き込みトークンを入れる。YTKACEへの組み込みは [README](../README.md) を参照。個人データを入れる前に架空データで記録、Web表示、バックアップ、復元確認を試す。
 
 [Wrangler D1](https://developers.cloudflare.com/workers/wrangler/commands/d1/) ・ [D1の上限](https://developers.cloudflare.com/d1/platform/limits/)
+
+
+### Webのログインを覚える
+
+Cloudflare版はブラウザでログイン画面を表示します。共有端末では「このブラウザを30日間覚える」を選ばないでください。ログアウトは現在のブラウザのCookieを消します。他のブラウザには影響しません。閲覧パスワードやユーザー名を変更すると、以前のCookieはすべて無効になります。PCのバックアップは引き続きHTTP Basic認証、iPhoneの書き込みはトークンです。追加のD1マイグレーションは不要です。

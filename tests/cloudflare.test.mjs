@@ -15,15 +15,21 @@ function setUp() {
       async all(){if(error)throw Error(error);return {results:sql.prepare(q).all(...a),meta:{size_after:100_000}};}
     };}};}
   }};
+  let viewCookie;
+  const direct=(path,options={})=>worker.fetch(new Request('https://example.test'+path,options),env);
+  const login=(overrides={},headers={})=>direct('/login',{method:'POST',headers:{Origin:'https://example.test','Content-Type':'application/x-www-form-urlencoded',...headers},body:new URLSearchParams({username:'owner',password:env.LEDGER_PASSWORD,...overrides})});
   async function fetch(path,role='viewer',d,extra) {
     const headers={...extra};
-    if(role==='viewer') headers.Authorization='Basic '+btoa('owner:'+env.LEDGER_PASSWORD);
+    if(role==='viewer') {
+      if(path.startsWith('/api/v1/backup') || path==='/api/v1/session') headers.Authorization='Basic '+btoa('owner:'+env.LEDGER_PASSWORD);
+      else headers.Cookie=viewCookie ||= (await login()).headers.get('Set-Cookie').split(';')[0];
+    }
     if(role==='device') headers.Authorization='Bearer '+env.LEDGER_TOKEN;
     if(d!==undefined) headers['Content-Type']='application/json';
     return worker.fetch(new Request('https://example.test'+path,{headers,method:d===undefined?'GET':'POST',
       body:d===undefined?undefined:typeof d==="string"?d:JSON.stringify(d)}),env);
   }
-  return {fetch,fail(x){error=x;},close(){sql.close();}};
+  return {fetch,direct,login,rotatePassword(){env.LEDGER_PASSWORD='q'.repeat(40);},fail(x){error=x;},close(){sql.close();}};
 }
 const make=()=>({id:crypto.randomUUID(),video:'aaaaaaaaaaa',started:1796230800000,revision:1,
  events:[['open',0,0,0,0],['watch',0,10000,2000,5000],['seek',10000,6000,0,0],['end',6000,6000,0,0]]});
@@ -183,7 +189,7 @@ test('thumbnail is opt-in, viewer-only, bounded and does not pass through client
   assert.equal((await c.fetch('/api/v1/thumbnail?video=https%3A%2F%2Fother.test')).status,400);
   assert.equal((await c.fetch(image,'viewer',undefined,{'Sec-Fetch-Site':'cross-site'})).status,403);
   const preview=await c.fetch(page+'&thumbnail=1');
-  assert.equal(preview.headers.get('Referrer-Policy'),'no-referrer');
+  assert.equal(preview.headers.get('Referrer-Policy'),'same-origin');
   assert.match(preview.headers.get('Content-Security-Policy'),/img-src 'self'/);
   const previewHtml=await preview.text();
   assert.ok(previewHtml.includes(`src="${image}"`));
@@ -216,4 +222,45 @@ test('thumbnail is opt-in, viewer-only, bounded and does not pass through client
     upstream=fake;
     assert.equal((await c.fetch(image)).status,502);
   }
+});
+
+
+test('browser sign-in is opt-in, time-limited, private and separate from writer and backup credentials',async t=>{
+  const c=setUp();t.after(c.close);
+  const plain=await c.direct('/');
+  assert.equal(plain.status,401);
+  assert.equal(plain.headers.get('WWW-Authenticate'),null);
+  assert.match(await plain.text(),/このブラウザを30日間覚える/);
+  const bad=await c.login({password:'bad'});
+  assert.equal(bad.status,401);
+  assert.equal(bad.headers.get('Set-Cookie'),null);
+  assert.equal((await c.login({}, {Origin:'https://other.test'})).status,403);
+  const short=await c.login();
+  assert.equal(short.status,303);
+  assert.doesNotMatch(short.headers.get('Set-Cookie'),/Max-Age/);
+  const long=await c.login({remember:'yes'});
+  assert.equal(long.status,303);
+  assert.equal(long.headers.get('Location'),'/');
+  const full=long.headers.get('Set-Cookie');
+  for(const piece of ['Path=/','Secure','HttpOnly','SameSite=Lax','Max-Age=2592000']) assert.ok(full.includes(piece));
+  const Cookie=full.split(';')[0];
+  assert.equal((await c.direct('/',{headers:{Cookie}})).status,200);
+  const badCookie=Cookie.slice(0,-1)+(Cookie.endsWith('0')?'1':'0');
+  assert.equal((await c.direct('/',{headers:{Cookie:badCookie}})).status,401);
+  assert.equal((await c.direct('/',{headers:{Cookie:Cookie+'; '+Cookie}})).status,401);
+  for(const path of [backup,write,'/api/v1/replica'])
+    assert.equal((await c.direct(path,{headers:{Cookie}})).status,401);
+  const logout=origin=>c.direct('/logout',{method:'POST',headers:{Cookie,Origin:origin}});
+  assert.equal((await logout('https://other.test')).status,403);
+  const cleared=await logout('https://example.test');
+  assert.equal(cleared.status,303);
+  assert.match(cleared.headers.get('Set-Cookie'),/^__Host-ledger_view=; Max-Age=0/);
+  assert.equal((await c.direct('/')).status,401);
+  const realNow=Date.now;
+  try {
+    Date.now=()=>realNow()+31*86400000;
+    assert.equal((await c.direct('/',{headers:{Cookie}})).status,401);
+  } finally {Date.now=realNow;}
+  c.rotatePassword();
+  assert.equal((await c.direct('/',{headers:{Cookie}})).status,401);
 });

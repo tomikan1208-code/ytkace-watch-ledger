@@ -39,8 +39,13 @@ const { MockAgent }=load('undici');
   assert.equal(verified.headers.get("X-WatchLedger-Replica"),"verified");
   assert.equal((await check(2,{...d,events:[["open",0,0,0,0]]})).status,404);
   assert.equal((await check(3)).status,404);
+  const login=await mf.dispatchFetch('https://example.test/login',{
+    method:'POST',redirect:'manual',headers:{Origin:'https://example.test','Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({username:'owner',password,remember:'yes'}).toString()});
+  assert.equal(login.status,303);
+  const Cookie=login.headers.get('Set-Cookie').split(';')[0];
   const ui=await mf.dispatchFetch('https://example.test/?range=all&video='+d.video,{
-    headers:{Authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
+    headers:{Cookie}});
   assert.equal(ui.status,200); const html=await ui.text();
   assert.match(html,/視聴セッション/); assert.match(html,/日本語\/abc 😀/); assert.doesNotMatch(html,/<img /);
   const bytes=Buffer.from([255,216,255,1,255,217]);
@@ -48,7 +53,7 @@ const { MockAgent }=load('undici');
       headers:{Accept:'image/jpeg'},})
     .reply(200,bytes,{headers:{'Content-Type':'image/jpeg'}});
   const thumb=await mf.dispatchFetch('https://example.test/api/v1/thumbnail?video='+d.video,{
-    headers:{Authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
+    headers:{Cookie}});
   assert.equal(thumb.status,200);
   assert.deepEqual(Buffer.from(await thumb.arrayBuffer()),bytes);
   fetchMock.assertNoPendingInterceptors();

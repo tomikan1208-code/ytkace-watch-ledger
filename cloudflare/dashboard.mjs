@@ -195,7 +195,7 @@ export function renderDashboard(options, result) {
     ${video ? `<p class="quiet video-heading">${channelLabel(metadata,video) ? e(channelLabel(metadata,video))+" · " : ""}動画ID: ${safeVideo}</p>` : ""}
     <p class="quiet">${range === "all" ? "全期間" : clock(since).slice(0,10) + " 以降（日本時間）"} · ${sessions.length}セッション</p>
     <form action="/" method="get">${video ? `<input type="hidden" name="video" value="${safeVideo}">` : ""}<label for="range">集計期間</label><select id="range" name="range">${["30","90","365","all"].map(n=>`<option value="${n}"${n===range?" selected":""}>${n==="all"?"全期間":"直近"+n+"日"}</option>`).join("")}</select><button>表示</button>
-    ${video ? `<a href="/?range=${safeRange}">全体に戻る</a>` : ""}</form></header>
+    ${video ? `<a href="/?range=${safeRange}">全体に戻る</a>` : ""}</form><form action="/logout" method="post"><button>ログアウト</button></form></header>
     ${partial ? '<p class="warning" role="status">表示上限に達したため最新の一部だけを集計しています。期間を絞るか、PCでフルバックアップを集計してください。</p>' : ""}
     <div class="grid">${card("実再生時間",duration(totals.wall))}${card("実再生したセッション",totals.watched)}${card("再生区間なし（0秒）",totals.opened)}</div>
     ${video ? detail : overview}

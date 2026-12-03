@@ -113,6 +113,81 @@ async function fetchThumbnail(video) {
       "Cross-Origin-Resource-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; sandbox"}});
   } catch { return response(502,"thumbnail_unavailable"); }
 }
+// Only the browser dashboard and its images accept this cookie. The
+// backup client and iPhone keep their existing, separate authentication.
+const browserCookie = "__Host-ledger_view";
+const rememberedSeconds = 30 * 86400;
+const tabSeconds = 8 * 3600;
+const cookieFlags = "; Path=/; Secure; HttpOnly; SameSite=Lax";
+const clearBrowser = browserCookie + "=; Max-Age=0" + cookieFlags;
+const hex = bytes => Array.from(bytes, n=>n.toString(16).padStart(2,"0")).join("");
+const hmac = password => crypto.subtle.importKey("raw",enc.encode(password),
+  {name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+const nowSeconds = () => Math.floor(Date.now()/1000);
+const signedBits = (u,account,payload) => enc.encode("watch-ledger:view:v1|"+u.origin+"|"+account+"|"+payload);
+async function newBrowserCookie(u,account,password,remember) {
+  const payload=(nowSeconds()+(remember?rememberedSeconds:tabSeconds))+"."+hex(crypto.getRandomValues(new Uint8Array(16)));
+  const mac=hex(new Uint8Array(await crypto.subtle.sign("HMAC",await hmac(password),signedBits(u,account,payload))));
+  return browserCookie+"="+payload+"."+mac+cookieFlags+(remember?"; Max-Age="+rememberedSeconds:"");
+}
+async function browserSignedIn(req,u,account,password) {
+  const cookies=(req.headers.get("Cookie")||"").split(";").map(v=>v.trim()).filter(v=>v.startsWith(browserCookie+"="));
+  if(cookies.length!==1) return false;
+  const raw=cookies[0].slice(browserCookie.length+1);
+  if(!/^\d{10,11}\.[a-f0-9]{32}\.[a-f0-9]{64}$/.test(raw)) return false;
+  const [expiry,nonce,mac]=raw.split(".");
+  const now=nowSeconds();
+  if(Number(expiry)<=now || Number(expiry)>now+rememberedSeconds) return false;
+  const sig=Uint8Array.from(mac.match(/../g),x=>parseInt(x,16));
+  return crypto.subtle.verify("HMAC",await hmac(password),sig,signedBits(u,account,expiry+"."+nonce));
+}
+function sameOriginForm(req,u) {
+  return req.headers.get("Origin")===u.origin &&
+    (!req.headers.has("Sec-Fetch-Site") || req.headers.get("Sec-Fetch-Site")==="same-origin");
+}
+function browserRedirect(cookie) {
+  return new Response(null,{status:303,headers:{Location:"/","Set-Cookie":cookie,
+    "Cache-Control":"private, no-store","Referrer-Policy":"no-referrer"}});
+}
+function signInPage(incorrect=false) {
+  return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>視聴ログにログイン</title>
+<style>body{font:17px system-ui;margin:2rem auto;padding:0 1rem;max-width:28rem}label{display:block;margin:1rem 0}input:not([type=checkbox]){width:100%;box-sizing:border-box;font:inherit;padding:.6rem}button{font:inherit;padding:.55rem 1rem}p{line-height:1.5}</style>
+<main><h1>視聴ログにログイン</h1>
+${incorrect?'<p role="alert">ユーザー名かパスワードが違います。</p>':""}
+<form action="/login" method="post">
+<label>ユーザー名 <input name="username" autocomplete="username" autocapitalize="none" maxlength="64" required></label>
+<label>パスワード <input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+<label><input type="checkbox" name="remember" value="yes"> このブラウザを30日間覚える</label>
+<p>自分だけが使うブラウザで選んでください。ログアウトすると、このブラウザに保存したログインが消えます。</p>
+<button>ログイン</button></form></main></html>`,{status:401,
+  headers:{...pageHeaders,"Referrer-Policy":"same-origin"}});
+}
+async function loginForm(req,u,account,password) {
+  if(!sameOriginForm(req,u)) return response(403,"origin");
+  if((req.headers.get("Content-Type")||"").split(";")[0]!=="application/x-www-form-urlencoded" ||
+     Number(req.headers.get("Content-Length"))>2048 || !req.body) return response(400,"invalid_login");
+  const reader=req.body.getReader();
+  const decoder=new TextDecoder();
+  let size=0,body="";
+  try {
+    for(;;) {
+      const {done,value}=await reader.read();
+      if(done) break;
+      size+=value.length;
+      if(size>2048) {await reader.cancel(); return response(400,"invalid_login");}
+      body+=decoder.decode(value,{stream:true});
+    }
+  } catch {return response(400,"invalid_login");}
+  finally {reader.releaseLock();}
+  const form=new URLSearchParams(body+decoder.decode());
+  if(form.getAll("username").length!==1 || form.getAll("password").length!==1 ||
+     form.getAll("remember").length>1) return response(400,"invalid_login");
+  const [userOK,passwordOK]=await Promise.all([secureEqual(form.get("username"),account),
+    secureEqual(form.get("password"),password)]);
+  if(!userOK||!passwordOK) return signInPage(true);
+  return browserRedirect(await newBrowserCookie(u,account,password,form.get("remember")==="yes"));
+}
 const UPSERT = `INSERT INTO sessions (id,video,started,revision,body) VALUES (?,?,?,?,?)
   ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, body=excluded.body
   WHERE sessions.revision<excluded.revision AND sessions.video=excluded.video
@@ -163,8 +238,24 @@ export default {
       return response(204,null,quota);
     } catch(e) { return dbError(e); }
   }
-  if(!auth.startsWith("Basic ") || !(await secureEqual(auth.slice(6),btoa(account+":"+password))))
-    return response(401,"read_auth",{"WWW-Authenticate":'Basic realm="Private watch ledger", charset="UTF-8"'});
+  if(u.pathname==="/login") {
+    if(req.method!=="POST") return response(405,"method",{Allow:"POST"});
+    return loginForm(req,u,account,password);
+  }
+  if(u.pathname==="/logout") {
+    if(req.method!=="POST") return response(405,"method",{Allow:"POST"});
+    if(!sameOriginForm(req,u)) return response(403,"origin");
+    return browserRedirect(clearBrowser);
+  }
+  if(u.pathname==="/api/v1/backup") {
+    if(!auth.startsWith("Basic ") || !(await secureEqual(auth.slice(6),btoa(account+":"+password))))
+      return response(401,"read_auth",{"WWW-Authenticate":'Basic realm="Private watch ledger", charset="UTF-8"'});
+  } else if(u.pathname==="/" || u.pathname==="/api/v1/thumbnail") {
+    if(!(await browserSignedIn(req,u,account,password)))
+      return u.pathname==="/" && req.method==="GET" ? signInPage() : response(401,"read_auth");
+  } else {
+    return response(404,"not_found");
+  }
   if(req.method!=="GET") return response(405,"method",{Allow:"GET"});
   if(u.pathname==="/api/v1/thumbnail") {
     const video=u.searchParams.get("video"), fetchSite=req.headers.get("Sec-Fetch-Site");
@@ -194,7 +285,7 @@ export default {
     if(!options) return response(400,"invalid_dashboard_filter");
     try {
       return new Response(renderDashboard(options,await readForDashboard(db,options)),
-        {headers: options.thumbnail ? thumbnailPageHeaders : pageHeaders});
+        {headers: {...(options.thumbnail ? thumbnailPageHeaders : pageHeaders),"Referrer-Policy":"same-origin"}});
     } catch(e) { return dbError(e); }
   }
   return response(404,"not_found");
