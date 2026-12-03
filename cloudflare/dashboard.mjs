@@ -242,7 +242,7 @@ function renderTimeline({viewed,heat,speedSpans,speeds}) {
     const lanes = [["再生あり",viewed,"#65b7fc"],["2回以上",repeatedSpans,"#ffc97d"],
         ...shownRates.map(rate => [rateName(rate),speedSpans.get(rate),rate === 2000 ? "#d5a9ff" : "#7ce7c3"])];
     const approximate = lanes.some(([,spans]) => spans.length > 180);
-    const exactRates = shownRates.slice().sort((a,b) => (b===2000)-(a===2000) || a-b);
+    const exactRates = shownRates.slice().sort((a,b) => Number(b===2000)-Number(a===2000) || a-b);
     const details = exactRates.map(rate => {
         const spans = speedSpans.get(rate);
         return `<h3>${e(rateName(rate))}</h3>` + table(["開始","終了"],spans.slice(0,150).map(([a,b]) => [mediaTime(a),mediaTime(b)])) +
