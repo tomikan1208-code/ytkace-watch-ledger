@@ -4,7 +4,7 @@
 
 再生画面を開いたことと、実際に再生したことを区別する。動画IDごとに、再生した動画内の範囲・倍速・再生実時間・前後へのシークを記録する。受信サーバーは専用アカウントで閲覧でき、JSONで全件を書き出せる。YouTubeアカウントとは別で、Googleのパスワード・Cookie・動画データは取り扱わない。
 
-**現在の状態：サーバー／判定ロジックはクラウドLinux上でテスト済み。iOS追加モジュールはAppleのiPhoneOS SDKでarm64向けの単体コンパイルを確認済み。署名済みアプリ・実機検証・本番デプロイは未実施。元のYTKACEやiPhoneは変更していません。**
+**現在の状態：サーバー／判定ロジックはクラウドLinux上でテスト済み。AppleのiPhoneOS SDKで追加済みYTKACE v1.1.9のarm64ビルド、合成ログのiPhone Simulator再起動テストを確認済み。署名済みアプリ、実機、本番での認証済み送受信は未確認。元のYTKACEやiPhoneは変更していません。**
 
 ## 見つかった既存ツール
 
@@ -50,7 +50,7 @@ python3 analysis/summary.py watch-backup.json --video VIDEO_ID
 
 ## MacでのiOSモジュール確認
 
-XcodeがあるMacでは `sh tests/check-ios.sh` で、追加モジュールだけをAppleのiPhoneOS SDKでコンパイルできる。署名、YouTubeアプリ、実機は不要。この確認はアプリ全体が起動することや記録されることの保証ではない。GitHub Actionsには上流 v1.1.9 と組み合わせたリンク検証も用意している。実行結果は Actions の Verify source を参照。
+XcodeがあるMacでは `sh tests/check-ios.sh` で、追加モジュールだけをAppleのiPhoneOS SDKでコンパイルできる。署名、YouTubeアプリ、実機は不要。この確認はアプリ全体が起動することや記録されることの保証ではない。GitHub Actionsでは追加済みの上流 v1.1.9 のリンク、および合成ログを使ったiPhone Simulatorの保存・再起動を確認している。実行結果は [Verify source](https://github.com/tomikan1208-code/ytkace-watch-ledger/actions/runs/47003729265) を参照。
 
 ## 手元で検証
 
