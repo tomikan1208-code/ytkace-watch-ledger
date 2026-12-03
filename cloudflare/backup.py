@@ -14,7 +14,8 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 REQUIRED_SESSION_FIELDS = {"id", "video", "started", "revision", "events"}
-OPTIONAL_SESSION_FIELDS = {"title", "channel"}
+METADATA_FIELDS = {"title", "channel"}
+OPTIONAL_SESSION_FIELDS = METADATA_FIELDS | {"surface"}
 INVALID_METADATA = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 BLANK_METADATA = re.compile(r"[\s\ufeff]*")
 
@@ -63,7 +64,9 @@ def session_key(d):
         or type(d["revision"]) is not int or not 1 <= d["revision"] < 2**53
         or not isinstance(d["events"], list) or not 1 <= len(d["events"]) <= 600):
         raise ValueError("Invalid session in backup")
-    for field in OPTIONAL_SESSION_FIELDS & set(d):
+    if "surface" in d and d["surface"] not in ("shorts", "regular"):
+        raise ValueError("Invalid playback surface")
+    for field in METADATA_FIELDS & set(d):
         value = d[field]
         if (not isinstance(value, str) or len(value) > 200 or BLANK_METADATA.fullmatch(value)
             or INVALID_METADATA.search(value)):

@@ -62,6 +62,16 @@ class BackupTest(unittest.TestCase):
                 make_opener.return_value.open.side_effect=respond
                 self.assertEqual(verify(B,dest,"token"),(1,0))
 
+    def test_surface_round_trip_without_relabeling_legacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest=Path(tmp)/"b.json"
+            new={**A,"id":"00000000-0000-0000-0000-000000000002","surface":"shorts"}
+            self.assertEqual(pull(B,dest,"owner","secret",send=lambda *a:
+                {"version":1,"sessions":[A,new],"next":None}),2)
+            self.assertEqual(json.loads(dest.read_text())["sessions"],[A,new])
+            with self.assertRaises(ValueError):
+                session_key({**A,"surface":"unknown"})
+
     def test_invalid_metadata_does_not_enter_backups(self):
         for field in ("title","channel"):
             for value in ("", "\ufeff ", None, 5, "a\nb", "\ud800", "😀"*201):

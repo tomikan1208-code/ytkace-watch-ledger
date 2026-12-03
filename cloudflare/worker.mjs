@@ -4,7 +4,7 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const secret = /^[A-Za-z0-9_-]{32,128}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const sessionFields = ["events","id","revision","started","video"];
-const canonicalFields = ["channel","events","id","revision","started","title","video"];
+const canonicalFields = ["channel","events","id","revision","started","surface","title","video"];
 const metadataValid = (s) => typeof s === "string" && s.length <= 400 && s.trim() !== "" &&
   !/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(s) && [...s].length <= 200;
 const states = new Set(["open", "play", "pause", "unknown", "waiting", "end"]);
@@ -22,6 +22,7 @@ export function valid(d) {
   if (!d || typeof d !== "object" || Array.isArray(d) ||
       !sessionFields.every((name) => Object.hasOwn(d,name)) ||
       Object.keys(d).some((name) => !canonicalFields.includes(name)) ||
+      (Object.hasOwn(d,"surface") && d.surface !== "shorts" && d.surface !== "regular") ||
       ["title","channel"].some((name) => Object.hasOwn(d,name) && !metadataValid(d[name]))) return false;
   if (!matches(uuid,d.id) || !matches(short,d.video) || !int(d.started,1577836800000,4102444800000) ||
       !int(d.revision,1,Number.MAX_SAFE_INTEGER) || !Array.isArray(d.events) ||

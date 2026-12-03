@@ -264,3 +264,19 @@ test('browser sign-in is opt-in, time-limited, private and separate from writer 
   c.rotatePassword();
   assert.equal((await c.direct('/',{headers:{Cookie}})).status,401);
 });
+
+test('playback surface survives sync and backup without rewriting legacy records', async t => {
+  const c=setUp();t.after(c.close);
+  const legacy=make(), shorts={...make(),surface:'shorts'}, regular={...make(),surface:'regular'};
+  for (const d of [legacy,shorts,regular]) assert.equal((await c.fetch(write,'device',d)).status,204);
+  for (const bad of ['unknown','SHORTS',null,true,{}]) {
+    assert.equal((await c.fetch(write,'device',{...make(),surface:bad})).status,400);
+  }
+  const data=await (await c.fetch(backup)).json();
+  assert.deepEqual(new Map(data.sessions.map(d=>[d.id,d])),new Map([legacy,shorts,regular].map(d=>[d.id,d])));
+  const r=await c.fetch('/?range=all&video=aaaaaaaaaaa');
+  const html=await r.text();
+  assert.match(html,/<td>ショート画面<\/td>/);
+  assert.match(html,/<td>通常プレイヤー<\/td>/);
+  assert.match(html,/<td>不明<\/td>/);
+});

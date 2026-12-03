@@ -21,7 +21,7 @@ const { MockAgent }=load('undici');
   const db=await mf.getD1Database("DB");
   const ddl=readFileSync(resolve(here,'migrations/0001_sessions.sql'),'utf8');
   await db.batch(ddl.split(';').map(s=>s.trim()).filter(Boolean).map(s=>db.prepare(s)));
-  const d={id:randomUUID(),video:"aaaaaaaaaaa",started:1796230800000,revision:1,title:"日本語/abc 😀",channel:"チャンネル",
+  const d={id:randomUUID(),video:"aaaaaaaaaaa",started:1796230800000,revision:1,title:"日本語/abc 😀",channel:"チャンネル",surface:"shorts",
     events:[["open",0,0,0,0],["watch",0,10000,2000,5000]]};
   const push=(data)=>mf.dispatchFetch('https://example.test/api/v1/session',{
     method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify(data)});
@@ -38,6 +38,7 @@ const { MockAgent }=load('undici');
   assert.equal(verified.status,204);
   assert.equal(verified.headers.get("X-WatchLedger-Replica"),"verified");
   assert.equal((await check(2,{...d,events:[["open",0,0,0,0]]})).status,404);
+  assert.equal((await check(2,{...d,surface:"regular"})).status,404);
   assert.equal((await check(3)).status,404);
   const login=await mf.dispatchFetch('https://example.test/login',{
     method:'POST',redirect:'manual',headers:{Origin:'https://example.test','Content-Type':'application/x-www-form-urlencoded'},
@@ -47,7 +48,7 @@ const { MockAgent }=load('undici');
   const ui=await mf.dispatchFetch('https://example.test/?range=all&video='+d.video,{
     headers:{Cookie}});
   assert.equal(ui.status,200); const html=await ui.text();
-  assert.match(html,/視聴セッション/); assert.match(html,/日本語\/abc 😀/); assert.doesNotMatch(html,/<img /);
+  assert.match(html,/視聴セッション/); assert.match(html,/<td>ショート画面<\/td>/); assert.match(html,/日本語\/abc 😀/); assert.doesNotMatch(html,/<img /);
   const bytes=Buffer.from([255,216,255,1,255,217]);
   fetchMock.get('https://i.ytimg.com').intercept({method:'GET',path:'/vi/'+d.video+'/hqdefault.jpg',
       headers:{Accept:'image/jpeg'},})

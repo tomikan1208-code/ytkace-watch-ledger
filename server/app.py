@@ -16,7 +16,8 @@ ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 UUID_RE = re.compile(r"[0-9a-f-]{36}")
 STATES = {"open", "play", "pause", "waiting", "unknown", "end"}
 REQUIRED_SESSION_FIELDS = {"id", "video", "started", "revision", "events"}
-OPTIONAL_SESSION_FIELDS = {"title", "channel"}
+METADATA_FIELDS = {"title", "channel"}
+OPTIONAL_SESSION_FIELDS = METADATA_FIELDS | {"surface"}
 INVALID_METADATA = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 BLANK_METADATA = re.compile(r"[\s\ufeff]*")
 
@@ -28,7 +29,9 @@ def integer(value, lo, hi):
 def validate(d):
     if not isinstance(d, dict) or not REQUIRED_SESSION_FIELDS <= set(d) <= (REQUIRED_SESSION_FIELDS | OPTIONAL_SESSION_FIELDS):
         raise ValueError("invalid session")
-    for field in OPTIONAL_SESSION_FIELDS & set(d):
+    if "surface" in d and d["surface"] not in ("shorts", "regular"):
+        raise ValueError("Invalid playback surface")
+    for field in METADATA_FIELDS & set(d):
         value = d[field]
         if (not isinstance(value, str) or len(value) > 200 or BLANK_METADATA.fullmatch(value)
             or INVALID_METADATA.search(value)):

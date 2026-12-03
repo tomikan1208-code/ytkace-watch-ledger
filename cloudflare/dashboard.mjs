@@ -2,6 +2,7 @@ const JST = 9 * 3600_000;
 const DAY = 24 * 3600_000;
 const MAX_ROWS = 1000;
 const MAX_TEXT = 1_000_000;
+const surfaceLabel = (surface) => surface === "shorts" ? "ショート画面" : surface === "regular" ? "通常プレイヤー" : "不明";
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const fmt = new Intl.NumberFormat("ja-JP", {maximumFractionDigits: 1});
 const clock = (ms) => new Date(ms + JST).toISOString().slice(0, 16).replace("T", " ");
@@ -99,7 +100,7 @@ export function summarizeDashboard(sessions, detail) {
             put(days, clock(s.started).slice(0, 10), wall);
             playback.push({video:s.video, started:s.started, wall});
         }
-        if (detail && repeats.length < 100) repeats.push({started:s.started, wall, span, jumps});
+        if (detail && repeats.length < 100) repeats.push({started:s.started, wall, span, jumps, surface:s.surface});
     }
     const edges = [], outgoing = new Map(), ties = new Map(), pairs = new Map();
     if (!detail) {
@@ -319,8 +320,8 @@ export function renderDashboard(options, result) {
         `<div class="grid">${card("動画内で進んだ尺",duration(v.span))}${card("重複なしの視聴範囲",duration(unique))}${card("2回以上見た範囲",duration(repeated))}</div>` +
         section("繰り返し見た区間", table(["動画内の範囲","再生回数"],
         heat.slice(0,150).map(([a,b,n])=>[`${mediaTime(a)} → ${mediaTime(b)}`,n])), "別の視聴セッションまたは巻き戻し後に再び再生した範囲を表示。速度変更や小さな記録の重なりだけでは再視聴に数えません。位置順に最大150件。") +
-        section("視聴セッション（日本時間）", table(["開始","実再生","動画内の尺","シーク推定"],
-        repeats.map(x=>[clock(x.started),duration(x.wall),duration(x.span),x.jumps])), "直近100件まで。0秒は記録された再生区間がないセッション。");
+        section("視聴セッション（日本時間）", table(["開始","再生画面","実再生","動画内の尺","シーク推定"],
+        repeats.map(x=>[clock(x.started),surfaceLabel(x.surface),duration(x.wall),duration(x.span),x.jumps])), "直近100件まで。「不明」は旧ログまたは再生画面を確認できなかった記録。0秒は記録された再生区間がないセッション。");
     const speedsSorted = [...speeds].sort(([a],[b])=>a-b);
     return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101822"><title>視聴ログ</title><style>${css}${timelineCss}
 ${appStyles}</style></head><body><main id="top">

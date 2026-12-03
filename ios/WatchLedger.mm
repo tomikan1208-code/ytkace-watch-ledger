@@ -573,10 +573,35 @@ static void WLClose() {
     }
     WLCurrent = nil; WLEvents = nil; WLHasLast = NO; WLState = nil;
 }
-static void WLBegin(NSString *video, long long pos) {
+// Read the active player's own containment, not the selected tab or video metadata.
+static NSString *WLPlaybackSurface(id player) {
+    if (![player isKindOfClass:UIViewController.class]) return nil;
+    UIViewController *controller = player;
+    if (!controller.viewIfLoaded.window) return nil;
+    static NSSet<NSString *> *shorts;
+    static NSSet<NSString *> *regular;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        shorts = [NSSet setWithArray:@[@"YTAppReelWatchRootViewController",
+            @"YTReelWatchRootViewController", @"YTReelContainerViewController",
+            @"YTReelPlaybackViewController", @"YTReelPlayerViewController",
+            @"YTShortsPlayerViewController"]];
+        regular = [NSSet setWithArray:@[@"YTWatchViewController", @"YTWatchLayerViewController",
+            @"YTWatchFloatingMiniplayerViewController"]];
+    });
+    BOOL foundRegular = NO;
+    for (NSUInteger depth=0; controller && depth<12; ++depth, controller=controller.parentViewController) {
+        NSString *name = NSStringFromClass(controller.class);
+        if ([shorts containsObject:name]) return @"shorts";
+        if ([regular containsObject:name]) foundRegular = YES;
+    }
+    return foundRegular && !controller ? @"regular" : nil;
+}
+static void WLBegin(NSString *video, long long pos, NSString *surface) {
     if (!WLStorageOK || !WLToken.length || WLPaused() || WLWriteFailed || WLPressure()==Pressure::Stop) return;
     WLCurrent = [@{@"id":NSUUID.UUID.UUIDString.lowercaseString, @"video":video,
                   @"started":@(llround(NSDate.date.timeIntervalSince1970*1000)), @"revision":@0} mutableCopy];
+    if (surface) WLCurrent[@"surface"] = surface;
     WLApplyMetadata();
     WLEvents = [NSMutableArray new];
     WLEvent(@"open",pos,pos,0,0);
@@ -604,7 +629,17 @@ static void WLTick() {
                 WLNextMetadata = now+1000;
                 WLFindMetadata(player,nil,nil);
             }
-            if (!WLCurrent) WLBegin(WLVideo,pos);
+            NSString *surface = WLPlaybackSurface(player);
+            NSString *priorSurface = WLCurrent[@"surface"];
+            if (surface && priorSurface && ![priorSurface isEqualToString:surface]) {
+                WLClose();
+            }
+            if (!WLCurrent) WLBegin(WLVideo,pos,surface);
+            // The view may not have been attached at activation. Resolve once known.
+            if (WLCurrent && surface && !WLCurrent[@"surface"]) {
+                WLCurrent[@"surface"] = surface;
+                WLSaved = NO;
+            }
             if (WLCurrent) {
                 double nativeState = WLNumber(player,@"playerState");
                 double paused = WLNumber(player,@"isPaused");
@@ -681,7 +716,7 @@ void WLActivate(id player, NSString *video, id videoInfo, id playbackData, WLCac
     WLTitle=nil; WLChannel=nil;
     WLNextMetadata=WLNow()+1000; WLMetadataUntil=WLNextMetadata+14000;
     WLFindMetadata(player,videoInfo,playbackData);
-    WLBegin(video,MAX(0,WLPosition(player)));
+    WLBegin(video,MAX(0,WLPosition(player)),WLPlaybackSurface(player));
     WLSync();
 }
 
