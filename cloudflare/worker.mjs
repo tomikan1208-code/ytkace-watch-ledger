@@ -153,8 +153,9 @@ function browserRedirect(cookie) {
 function signInPage(incorrect=false) {
   return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>視聴ログにログイン</title>
-<style>body{font:17px system-ui;margin:2rem auto;padding:0 1rem;max-width:28rem}label{display:block;margin:1rem 0}input:not([type=checkbox]){width:100%;box-sizing:border-box;font:inherit;padding:.6rem}button{font:inherit;padding:.55rem 1rem}p{line-height:1.5}</style>
-<main><h1>視聴ログにログイン</h1>
+<meta name="theme-color" content="#101822">
+<style>:root{color-scheme:dark;background:#0d121b;color:#eff5ff;font:17px system-ui}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at top,#203547,transparent 33rem);padding:clamp(1rem,8vw,4rem) 1rem}main{max-width:28rem;margin:auto;background:#162130;border:1px solid #36475e;border-radius:1.2rem;padding:clamp(1rem,5vw,2rem);box-shadow:0 1rem 2rem #060a1350}h1{font-size:clamp(1.5rem,7vw,2.1rem);margin:.75rem 0}.brand{color:#95f4d5;font-size:.82rem;font-weight:750;letter-spacing:.12em}label{display:block;margin:1rem 0;font-size:.94rem}input:not([type=checkbox]){width:100%;margin-top:.32rem;font:inherit;padding:.68rem;border-radius:.55rem;background:#0d1724;border:1px solid #556983;color:inherit}input[type=checkbox]{accent-color:#8cf1d0}button{width:100%;font:inherit;font-weight:700;padding:.67rem 1rem;border:0;border-radius:.55rem;background:#91ebcc;color:#0b2923}p{line-height:1.55;color:#b6c4d4;font-size:.89rem}[role=alert]{color:#ffc4b8}:focus-visible{outline:2px solid #8cf1d0;outline-offset:3px}</style>
+<main><div class="brand" aria-hidden="true">▶ WATCH LEDGER</div><h1>視聴ログにログイン</h1>
 ${incorrect?'<p role="alert">ユーザー名かパスワードが違います。</p>':""}
 <form action="/login" method="post">
 <label>ユーザー名 <input name="username" autocomplete="username" autocapitalize="none" maxlength="64" required></label>
