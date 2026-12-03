@@ -15,6 +15,13 @@ jobs:
         with:
           persist-credentials: false
       - run: sh tests/check-ios.sh
+      - name: Compile and link patched YTKACE v1.1.9
+        run: |
+          src="$RUNNER_TEMP/ytkace-source"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/itzzace/ytkace.git 585e6f4064ec6591ebc566b617f348db628cc9cc
+          git -C "$src" checkout -q --detach FETCH_HEAD
+          python3 tests/check-ytkace-link.py "$src"
   cloud-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10

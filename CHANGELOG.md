@@ -14,7 +14,8 @@
 ### 動作確認
 - ローカルのCloudflare Worker・D1で、保存成功の応答が途切れた後の再送、2ページ目で中断したPCバックアップの旧版保持、別DBへの復元と照合を確認。
 - 幅390 pxのChromiumで、動画詳細への移動と期間変更を確認。
-- YTKACE v1.1.9のソースへのパッチ適用を確認。
+- YTKACE v1.1.9へのパッチ適用を確認。GitHubのmacOS runnerで追加モジュールをAppleのiPhoneOS SDK（arm64）でコンパイルした。
+- Wranglerのデプロイ予行を実行。本番には書き込んでいない。
 
 ### 未確認・未実装
 - iPhone実機の再生連携、署名済みアプリ、本番Cloudflareは未確認。
