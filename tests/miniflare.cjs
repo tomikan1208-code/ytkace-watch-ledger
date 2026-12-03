@@ -1,0 +1,36 @@
+const { createRequire }=require('node:module');
+const { resolve }=require('node:path');
+const assert=require('node:assert/strict');
+const { readFileSync }=require('node:fs');
+const { randomUUID }=require('node:crypto');
+
+const source=process.env.MINIFLARE_ROOT;
+const { Miniflare }=source ? createRequire(resolve(source,'package.json'))('miniflare') : require('miniflare');
+(async () => {
+ const here=resolve(__dirname,'../cloudflare');
+ const token='t'.repeat(40), password='p'.repeat(40);
+ const mf=new Miniflare({modules:true,scriptPath:resolve(here,'worker.mjs'),
+   compatibilityDate:'2026-07-30', d1Databases:['DB'],
+   bindings:{LEDGER_USER:'owner',LEDGER_TOKEN:token,LEDGER_PASSWORD:password}});
+ try {
+  const db=await mf.getD1Database("DB");
+  const ddl=readFileSync(resolve(here,'migrations/0001_sessions.sql'),'utf8');
+  await db.batch(ddl.split(';').map(s=>s.trim()).filter(Boolean).map(s=>db.prepare(s)));
+  const d={id:randomUUID(),video:"aaaaaaaaaaa",started:1796230800000,revision:1,
+    events:[["open",0,0,0,0],["watch",0,10000,2000,5000]]};
+  const push=(data)=>mf.dispatchFetch('https://example.test/api/v1/session',{
+    method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify(data)});
+  assert.equal((await push(d)).status,204);
+  assert.equal((await push({...d,revision:2})).status,204);
+  assert.equal((await push(d)).status,204);
+  assert.equal((await push({...d,video:"bbbbbbbbbbb"})).status,409);
+  const r=await mf.dispatchFetch('https://example.test/api/v1/backup',{
+    headers:{Authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
+  assert.equal(r.status,200);assert.deepEqual((await r.json()).sessions,[{...d,revision:2}]);
+  const check=(rev)=>mf.dispatchFetch('https://example.test/api/v1/replica?id='+d.id+'&revision='+rev,
+    {headers:{Authorization:'Bearer '+token}});
+  assert.equal((await check(2)).status,204);
+  assert.equal((await check(3)).status,404);
+  console.log('Cloudflare local Worker and D1 end-to-end passed');
+ } finally { await mf.dispose(); }
+})().catch(e=>{console.error(e);process.exitCode=1;});

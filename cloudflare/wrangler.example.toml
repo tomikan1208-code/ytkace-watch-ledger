@@ -1,0 +1,14 @@
+name = "private-watch-ledger"
+main = "worker.mjs"
+compatibility_date = "2026-07-30"
+workers_dev = true
+preview_urls = false
+[observability]
+enabled = false
+[vars]
+LEDGER_USER = "owner"
+[[d1_databases]]
+binding = "DB"
+database_name = "private-watch-ledger"
+database_id = "REPLACE_WITH_OWN_D1_UUID"
+migrations_dir = "migrations"

@@ -10,3 +10,5 @@ __pycache__/
 cloudflare/wrangler.toml
 watch-history.json
 WatchLedger-pending-*.json
+WatchLedger-local-*.json
+watch-backup.json

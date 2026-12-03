@@ -1,0 +1,634 @@
+#import "WatchLedger.h"
+#import "WatchMath.h"
+#import "RetentionPolicy.h"
+#import <Security/Security.h>
+#import <objc/message.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <QuartzCore/QuartzCore.h>
+
+using namespace watchledger;
+static NSString *const WLModeKey = @"WatchLedger.SyncMode";
+static NSURLSessionDataTask *WLTask;
+static BOOL WLManualDrain;
+static NSString *const WLKey = @"net.watchledger.private-device";
+static __weak id WLPlayer;
+static NSString *WLVideo;
+static NSString *WLEndpoint, *WLToken;
+static NSMutableDictionary *WLCurrent;
+static NSMutableArray *WLEvents;
+static NSMutableDictionary *WLQueue, *WLArchive;
+static NSMutableSet *WLReplicaMissing;
+static NSString *const WLPauseKey = @"WatchLedger.Paused";
+static Space WLFileBytes, WLFreeBytes = UINT64_MAX;
+static long long WLCheckedFree, WLNextPrune, WLRetryWrite;
+static int WLShownWarning;
+static NSURL *WLFile;
+static BOOL WLReady, WLInFlight, WLSaved, WLStorageOK, WLWriteFailed;
+static NSString *WLMessage;
+static NSTimer *WLTimer;
+static Sample WLLast;
+static BOOL WLHasLast;
+static NSString *WLState;
+static long long WLLastSave, WLNextTry;
+static int WLBackoff = 5;
+static const NSUInteger WLMaxEvents = 550;
+static BOOL WLPaused() { return [NSUserDefaults.standardUserDefaults boolForKey:WLPauseKey]; }
+static NSInteger WLMode() {
+    NSInteger n = [NSUserDefaults.standardUserDefaults integerForKey:WLModeKey];
+    return n >= 0 && n <= 2 ? n : 0;
+}
+static NSString *WLModeText() {
+    switch (WLMode()) {
+        case 1: return @"モバイルデータでも自動送信";
+        case 2: return @"手動送信のみ（非セルラー回線）";
+        default: return @"Wi-Fiのみ自動送信";
+    }
+}
+static long long WLNow() { return llround(CACurrentMediaTime()*1000); }
+
+static BOOL WLMatches(NSString *s, NSString *format) {
+    if (![s isKindOfClass:NSString.class]) return NO;
+    return [s rangeOfString:format options:NSRegularExpressionSearch].location != NSNotFound;
+}
+static NSString *WLTokenFingerprint() {
+    if (!WLToken.length) return @"";
+    NSData *b = [WLToken dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char out[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(b.bytes, (CC_LONG)b.length, out);
+    return [[NSData dataWithBytes:out length:sizeof(out)] base64EncodedStringWithOptions:0];
+}
+static NSURL *WLURL(NSString *s) {
+    NSURLComponents *p = [NSURLComponents componentsWithString:s ?: @""];
+    if (![p.scheme.lowercaseString isEqualToString:@"https"] || p.host.length == 0 ||
+        p.user || p.password || p.query || p.fragment ||
+        !(p.path.length == 0 || [p.path isEqualToString:@"/"])) return nil;
+    p.path = @"/api/v1/session";
+    return p.URL;
+}
+static NSDictionary *WLKeyQuery() {
+    return @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+             (__bridge id)kSecAttrService:WLKey,
+             (__bridge id)kSecAttrAccount:@"device"};
+}
+static NSDictionary *WLReadPair() {
+    NSMutableDictionary *q = [WLKeyQuery() mutableCopy];
+    q[(__bridge id)kSecReturnData] = @YES;
+    CFTypeRef obj = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &obj) != errSecSuccess) return nil;
+    NSData *data = CFBridgingRelease(obj);
+    id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
+    return [decoded isKindOfClass:NSDictionary.class] ? decoded : nil;
+}
+static BOOL WLWritePair(NSDictionary *pair) {
+    NSDictionary *q = WLKeyQuery();
+    if (!pair) {
+        OSStatus r = SecItemDelete((__bridge CFDictionaryRef)q);
+        return r == errSecSuccess || r == errSecItemNotFound;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:pair options:0 error:nullptr];
+    if (!data) return NO;
+    NSDictionary *update = @{(__bridge id)kSecValueData:data};
+    OSStatus r = SecItemUpdate((__bridge CFDictionaryRef)q, (__bridge CFDictionaryRef)update);
+    if (r == errSecItemNotFound) {
+        NSMutableDictionary *add = [q mutableCopy];
+        [add addEntriesFromDictionary:update];
+        add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+        r = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+    }
+    return r == errSecSuccess;
+}
+static void WLInit() {
+    if (WLReady) return;
+    WLReady = YES;
+    NSDictionary *pair = WLReadPair();
+    WLEndpoint = pair[@"endpoint"];
+    WLToken = pair[@"token"];
+    WLMessage = @"未送信";
+    WLQueue = [NSMutableDictionary new];
+    WLArchive = [NSMutableDictionary new];
+    WLReplicaMissing = [NSMutableSet new];
+    NSURL *base = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                       inDomains:NSUserDomainMask].firstObject;
+    NSURL *dir = [base URLByAppendingPathComponent:@"PrivateWatchLedger" isDirectory:YES];
+    if (!dir || ![NSFileManager.defaultManager createDirectoryAtURL:dir
+                withIntermediateDirectories:YES attributes:@{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication} error:nullptr]) {
+        WLMessage = @"端末の保存領域を作れません";
+        return;
+    }
+    if (![dir setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nullptr]) {
+        WLMessage = @"バックアップ除外を設定できません";
+        return;
+    }
+    // Keep the old filename so upgrading preserves the pre-existing queue.
+    WLFile = [dir URLByAppendingPathComponent:@"pending.json"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:WLFile.path]) {
+        NSData *data = [NSData dataWithContentsOfURL:WLFile];
+        id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
+        if (![decoded isKindOfClass:NSDictionary.class]) {
+            WLMessage = @"未送信ログが読み込めません";
+            return;
+        }
+        NSDictionary *envelope = decoded;
+        NSDictionary *pending = envelope[@"sessions"], *archive = envelope[@"archive"] ?: @{};
+        if (![pending isKindOfClass:NSDictionary.class] || ![archive isKindOfClass:NSDictionary.class]) {
+            WLMessage = @"端末のログ形式を読み込めません。上書きしていません";
+            return;
+        }
+        [WLQueue addEntriesFromDictionary:pending];
+        [WLArchive addEntriesFromDictionary:archive];
+        WLFileBytes = data.length;
+        if ((pending.count || archive.count) &&
+            (![envelope[@"destination"] isEqual:WLEndpoint] ||
+             ![envelope[@"binding"] isEqual:WLTokenFingerprint()])) {
+            WLMessage = @"保存済みログと同期設定が一致しません。上書きは停止しました";
+            return;
+        }
+    }
+    WLStorageOK = YES;
+}
+static BOOL WLPersist() {
+    if (!WLStorageOK) return NO;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{
+        @"destination": WLEndpoint ?: @"", @"binding": WLTokenFingerprint(), @"sessions": WLQueue, @"archive": WLArchive} options:0 error:nullptr];
+    if (![data writeToURL:WLFile options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:nullptr]) {
+        WLWriteFailed = YES;
+        WLRetryWrite = WLNow() + 5000;
+        WLMessage = @"端末に書き込めません。空き容量を確保してください";
+        return NO;
+    }
+    WLFileBytes = data.length;
+    if (WLWriteFailed) WLMessage = @"端末への保存を再開しました";
+    WLWriteFailed = NO;
+    return YES;
+}
+
+@interface WLNoRedirect : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation WLNoRedirect
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+ willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest *))completion {
+    (void)session; (void)task; (void)response; (void)request;
+    completion(nil);
+}
+@end
+static NSURLSession *WLNetwork() {
+    static NSURLSession *session;
+    if (!session) {
+        NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        cfg.HTTPShouldSetCookies = NO;
+        cfg.HTTPCookieStorage = nil;
+        cfg.URLCredentialStorage = nil;
+        cfg.URLCache = nil;
+        cfg.timeoutIntervalForRequest = 12;
+        cfg.timeoutIntervalForResource = 20;
+        session = [NSURLSession sessionWithConfiguration:cfg delegate:[WLNoRedirect new] delegateQueue:nil];
+    }
+    return session;
+}
+static Pressure WLPressure() {
+    long long now = WLNow();
+    if (!WLCheckedFree || now - WLCheckedFree >= 5000) {
+        WLCheckedFree = now;
+        NSDictionary *fs = [NSFileManager.defaultManager attributesOfFileSystemForPath:WLFile.URLByDeletingLastPathComponent.path error:nullptr];
+        NSNumber *available = fs[NSFileSystemFreeSize];
+        if (available) WLFreeBytes = available.unsignedLongLongValue;
+    }
+    NSUInteger count = WLArchive.count;
+    for (NSString *sid in WLQueue) if (!WLArchive[sid]) ++count;
+    return pressure(count, WLQueue.count, WLFileBytes, WLFreeBytes);
+}
+
+static int WLWarning() {
+    Pressure p = WLPressure();
+    if (WLWriteFailed) return 5;
+    if (p == Pressure::Stop) return 4;
+    if (p == Pressure::Critical) return 3;
+    if (p == Pressure::Warn) return 2;
+    double cutoff = (NSDate.date.timeIntervalSince1970 - 24 * 3600) * 1000;
+    for (NSDictionary *session in WLQueue.allValues)
+        if ([session[@"started"] doubleValue] < cutoff) return 1;
+    return 0;
+}
+
+static NSString *WLWarningText(int severity) {
+    switch (severity) {
+        case 5: return @"iPhoneに書き込めないため、記録を停止しています。アプリを閉じる前に空き容量を確保し、設定から状態を確認してください。";
+        case 4: return @"保存領域が不足し、新しい記録を一時停止しています。空き容量の確保、同期、または書き出しをしてください。";
+        case 3: return @"保存上限が間近です。同期を確認するか、iPhoneの空き容量を増やしてください。";
+        case 2: return @"視聴ログの保存領域またはiPhoneの空き容量が少なくなっています。";
+        case 1: return @"24時間以上同期できていない記録があります。iPhoneに保持しています。";
+        default: return @"";
+    }
+}
+
+static void WLWarnIfNeeded() {
+    int severity = WLWarning();
+    if (!severity) { WLShownWarning = 0; return; }
+    if (severity <= WLShownWarning || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState != UISceneActivationStateForegroundActive ||
+            ![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *win in ((UIWindowScene *)scene).windows) {
+            UIViewController *vc = win.rootViewController;
+            if (!win.isKeyWindow || !vc || vc.presentedViewController) continue;
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"視聴ログの保存"
+                 message:WLWarningText(severity) preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+            WLShownWarning = severity;
+            [vc presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+    }
+}
+
+static void WLPrune() {
+    if (!WLStorageOK || WLPaused() || !WLToken.length || WLInFlight || WLNow()<WLNextPrune ||
+        (WLMode()==2 && !WLManualDrain) || WLPressure()<Pressure::Critical) return;
+    NSString *sid = nil;
+    for (NSString *key in WLArchive) {
+        if (WLQueue[key] || [key isEqual:WLCurrent[@"id"]] || [WLReplicaMissing containsObject:key]) continue;
+        if (!sid || [WLArchive[key][@"started"] compare:WLArchive[sid][@"started"]]==NSOrderedAscending)
+            sid = key;
+    }
+    if (!sid) {
+        [WLReplicaMissing removeAllObjects];
+        WLNextPrune = WLNow()+60000;
+        return;
+    }
+    NSDictionary *payload = WLArchive[sid];
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:WLURL(WLEndpoint) resolvingAgainstBaseURL:NO];
+    parts.path = @"/api/v1/replica";
+    parts.queryItems = @[[NSURLQueryItem queryItemWithName:@"id" value:sid],
+        [NSURLQueryItem queryItemWithName:@"revision" value:[payload[@"revision"] stringValue]]];
+    if (!parts.URL) return;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:parts.URL];
+    request.allowsCellularAccess = WLMode()==1;
+    request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    [request setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
+    [request setValue:[@"Bearer " stringByAppendingString:WLToken] forHTTPHeaderField:@"Authorization"];
+    NSString *sentEndpoint = WLEndpoint, *sentToken = WLToken;
+    NSInteger sentMode = WLMode();
+    WLInFlight = YES;
+    WLTask = [WLNetwork() dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *res, NSError *error) {
+        (void)data;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WLInFlight = NO; WLTask = nil;
+            if (WLPaused() || sentMode!=WLMode() ||
+                ![WLEndpoint isEqualToString:sentEndpoint] || ![WLToken isEqualToString:sentToken]) return;
+            NSHTTPURLResponse *http = !error && [res isKindOfClass:NSHTTPURLResponse.class] ?
+                (NSHTTPURLResponse *)res : nil;
+            NSInteger status = http.statusCode;
+            BOOL verified = [[http valueForHTTPHeaderField:@"X-WatchLedger-Replica"] isEqual:@"verified"];
+            if (canPrune((int)status, verified, WLArchive[sid]==payload,
+                         WLQueue[sid]!=nil || [sid isEqual:WLCurrent[@"id"]], WLPressure())) {
+                [WLArchive removeObjectForKey:sid];
+                if (!WLPersist()) { WLArchive[sid]=payload; WLNextPrune=WLNow()+60000; }
+                else { WLCheckedFree=0; WLNextPrune=WLNow()+2000; }
+            } else if (status==404) {
+                [WLReplicaMissing addObject:sid];
+                WLNextPrune=WLNow()+2000;
+            } else {
+                WLNextPrune=WLNow()+60000;
+            }
+        });
+    }];
+    [WLTask resume];
+}
+
+static void WLSync() {
+    if (WLPaused() || (WLMode()==2 && !WLManualDrain)) return;
+    if (!WLStorageOK || WLInFlight || !WLToken.length) return;
+    if (WLNow()<WLNextTry) { WLPrune(); return; }
+    if (!WLQueue.count) {
+        WLPrune();
+        // Manual mode only authorizes explicit upload, not background checks.
+        WLManualDrain=NO; return;
+    }
+    NSURL *url = WLURL(WLEndpoint);
+    if (!url) return;
+    NSString *sid;
+    // Oldest first, to avoid indefinitely starving an older offline session.
+    for (NSString *key in WLQueue) {
+        if (!sid || [WLQueue[key][@"started"] compare:WLQueue[sid][@"started"]] == NSOrderedAscending)
+            sid = key;
+    }
+    NSDictionary *payload = WLQueue[sid];
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nullptr];
+    if (!body) return;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPMethod = @"POST";
+    request.allowsCellularAccess = WLMode()==1;
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [request setValue:[@"Bearer " stringByAppendingString:WLToken] forHTTPHeaderField:@"Authorization"];
+    request.HTTPBody = body;
+    WLInFlight = YES;
+    NSString *sentEndpoint = WLEndpoint, *sentToken = WLToken;
+    WLTask = [WLNetwork() dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *res, NSError *error) {
+        (void)data;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WLInFlight = NO; WLTask = nil;
+            if (error.code==NSURLErrorCancelled && [error.domain isEqual:NSURLErrorDomain]) return;
+            if (![WLEndpoint isEqualToString:sentEndpoint] || ![WLToken isEqualToString:sentToken]) return;
+            NSInteger status = [res isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)res).statusCode : 0;
+            if (!error && status == 204) {
+                WLMessage = @"最終送信成功";
+                WLBackoff = 5; WLNextTry = 0;
+                if ([WLQueue[sid][@"revision"] isEqual:payload[@"revision"]]) {
+                    NSDictionary *previous = WLArchive[sid];
+                    WLArchive[sid] = payload;
+                    [WLQueue removeObjectForKey:sid];
+                    if (!WLPersist()) {
+                        WLQueue[sid] = payload;
+                        if (previous) WLArchive[sid] = previous;
+                        else [WLArchive removeObjectForKey:sid];
+                        WLNextTry = WLNow()+5000;
+                    } else [WLReplicaMissing removeObject:sid];
+                }
+            } else {
+                WLManualDrain = NO;
+                if (status==507) WLMessage = @"クラウドの容量上限。未送信ログはiPhoneに保持中";
+                else if (status==429) WLMessage = @"クラウドの日次上限。未送信ログはiPhoneに保持中";
+                else if (status==401 || status==403) WLMessage = @"認証エラー。未送信ログはiPhoneに保持中";
+                else if (status) WLMessage = [NSString stringWithFormat:@"同期エラー HTTP %ld。端末に保持中", (long)status];
+                else if (request.allowsCellularAccess) WLMessage = @"オフライン／接続エラー。端末に保持中";
+                else WLMessage = @"Wi-Fi待機または接続エラー。端末に保持中";
+                WLNextTry = WLNow() + (status==507 ? 21600 : status==429 ? 3600 : WLBackoff)*1000LL;
+                WLBackoff = MIN(300, WLBackoff*2);
+            }
+        });
+    }];
+    [WLTask resume];
+}
+static double WLNumber(id obj, NSString *name) {
+    SEL key = NSSelectorFromString(name);
+    if (![obj respondsToSelector:key]) return NAN;
+    const char *type = [obj methodSignatureForSelector:key].methodReturnType;
+    if (!type) return NAN;
+    switch (*type) {
+        case 'd': return ((double(*)(id,SEL))objc_msgSend)(obj,key);
+        case 'f': return ((float(*)(id,SEL))objc_msgSend)(obj,key);
+        case 'B': return ((BOOL(*)(id,SEL))objc_msgSend)(obj,key);
+        case 'c': return ((signed char(*)(id,SEL))objc_msgSend)(obj,key);
+        case 'i': return ((int(*)(id,SEL))objc_msgSend)(obj,key);
+        case 'q': return (double)((long long(*)(id,SEL))objc_msgSend)(obj,key);
+        case '@': {
+            id value = ((id(*)(id,SEL))objc_msgSend)(obj,key);
+            return [value isKindOfClass:NSNumber.class] ? [value doubleValue] : NAN;
+        }
+        default: return NAN;
+    }
+}
+static id WLObject(id obj, NSString *name) {
+    SEL key = NSSelectorFromString(name);
+    if (![obj respondsToSelector:key]) return nil;
+    const char *type = [obj methodSignatureForSelector:key].methodReturnType;
+    return type && *type == '@' ? ((id(*)(id,SEL))objc_msgSend)(obj,key) : nil;
+}
+static int WLRate(id obj, int depth) {
+    if (!obj || depth>2) return 0;
+    for (NSString *key in @[@"playbackRate",@"currentPlaybackRate",@"rate"]) {
+        double n = WLNumber(obj,key);
+        if (isfinite(n) && n>=0.0625 && n<=16.0) return (int)llround(n*1000);
+    }
+    for (NSString *key in @[@"eventsDelegate",@"playbackController",@"playerController",@"player"]) {
+        id child = WLObject(obj,key);
+        int rate = child!=obj ? WLRate(child,depth+1) : 0;
+        if (rate) return rate;
+    }
+    return 0;
+}
+static long long WLPosition(id player) {
+    double t = WLNumber(player,@"currentVideoMediaTime");
+    return isfinite(t) && t>=0 && t<=604800 ? llround(t*1000) : -1;
+}
+static void WLEvent(NSString *kind,long long a,long long b,int rate,long long wall) {
+    if (WLEvents.count >= WLMaxEvents && ![kind isEqualToString:@"end"]) return;
+    NSArray *previous = WLEvents.lastObject;
+    if ([kind isEqualToString:@"watch"] && [previous[0] isEqual:@"watch"] &&
+        [previous[2] longLongValue]==a && [previous[3] intValue]==rate)
+        WLEvents[WLEvents.count-1] = @[kind,previous[1],@(b),@(rate),@([previous[4] longLongValue]+wall)];
+    else
+        [WLEvents addObject:@[kind,@(a),@(b),@(rate),@(wall)]];
+    WLSaved = NO;
+}
+static void WLCheckpoint() {
+    if (!WLCurrent || WLSaved) return;
+    WLLastSave = WLNow();
+    WLCurrent[@"revision"] = @([WLCurrent[@"revision"] longLongValue]+1);
+    WLCurrent[@"events"] = [WLEvents copy];
+    WLQueue[WLCurrent[@"id"]] = [WLCurrent copy];
+    WLSaved = WLPersist();
+}
+static void WLClose() {
+    if (WLCurrent) {
+        long long p = WLHasLast ? WLLast.pos : [WLEvents.lastObject[2] longLongValue];
+        WLEvent(@"end",p,p,0,0);
+        WLCheckpoint();
+    }
+    WLCurrent = nil; WLEvents = nil; WLHasLast = NO; WLState = nil;
+}
+static void WLBegin(NSString *video, long long pos) {
+    if (!WLStorageOK || !WLToken.length || WLPaused() || WLWriteFailed || WLPressure()==Pressure::Stop) return;
+    WLCurrent = [@{@"id":NSUUID.UUID.UUIDString.lowercaseString, @"video":video,
+                  @"started":@(llround(NSDate.date.timeIntervalSince1970*1000)), @"revision":@0} mutableCopy];
+    WLEvents = [NSMutableArray new];
+    WLEvent(@"open",pos,pos,0,0);
+    WLCheckpoint();
+}
+static void WLTick() {
+    if (!WLToken.length || !WLStorageOK || WLPaused()) return;
+    if (WLWriteFailed && WLNow()>=WLRetryWrite) WLPersist();
+    WLWarnIfNeeded();
+    if (WLWriteFailed || WLPressure()==Pressure::Stop) {
+        if (WLCurrent) WLClose();
+        WLSync();
+        return;
+    }
+    id player = WLPlayer;
+    if (!player && WLCurrent) WLClose();
+    if (player && WLVideo.length) {
+        long long pos = WLPosition(player), now = WLNow();
+        double ad = WLNumber(player,@"isPlayingAd");
+        if (ad==1 || pos<0) {
+            WLHasLast=NO;
+            WLState=nil;
+        } else {
+            if (!WLCurrent) WLBegin(WLVideo,pos);
+            if (WLCurrent) {
+                double nativeState = WLNumber(player,@"playerState");
+                double paused = WLNumber(player,@"isPaused");
+                NSString *state = nativeState==3 ? @"play" : paused==1 ? @"pause" : @"unknown";
+                Sample cur = {now,pos,WLRate(player,0),nativeState==3};
+                if (WLHasLast) {
+                    Interval i = classify(WLLast,cur);
+                    if (i.kind == Watch) WLEvent(@"watch",WLLast.pos,pos,cur.rate,i.wall);
+                    else if (i.kind == Seek) WLEvent(@"seek",WLLast.pos,pos,0,0);
+                }
+                if (![state isEqualToString:WLState]) WLEvent(state,pos,pos,0,0);
+                WLLast = cur; WLHasLast=YES; WLState=state;
+                if (WLEvents.count >= WLMaxEvents) WLClose();
+                else if (!WLSaved && now-WLLastSave>=15000) WLCheckpoint();
+            }
+        }
+    }
+    WLSync();
+}
+static void WLStartTimer() {
+    if (WLTimer || !WLToken.length) return;
+    WLTimer = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
+        WLTick();
+    }];
+    [NSRunLoop.mainRunLoop addTimer:WLTimer forMode:NSRunLoopCommonModes];
+    static BOOL observing;
+    if (!observing) {
+        observing=YES;
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+                (void)n;
+                if (!WLToken.length) return;
+                WLCheckpoint(); WLHasLast=NO;
+                UIApplication *app = UIApplication.sharedApplication;
+                __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+                void (^finish)(void) = ^{
+                    if (task != UIBackgroundTaskInvalid) {
+                        [app endBackgroundTask:task];
+                        task = UIBackgroundTaskInvalid;
+                    }
+                };
+                task = [app beginBackgroundTaskWithExpirationHandler:finish];
+                WLSync();
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20*NSEC_PER_SEC), dispatch_get_main_queue(), finish);
+            }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; WLTick(); }];
+    }
+}
+void WLStart(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        WLInit(); WLStartTimer(); WLSync();
+    });
+}
+void WLActivate(id player, NSString *video) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ WLActivate(player,video); });
+        return;
+    }
+    WLInit();
+    if (!WLToken.length) return;
+    // Ads may trigger their own activation. Do not replace the content session with one.
+    if (WLNumber(player,@"isPlayingAd")==1) { WLHasLast=NO; WLState=nil; return; }
+    if (!WLMatches(video,@"\\A[A-Za-z0-9_-]{11}\\z")) return;
+    WLStartTimer();
+    if (player==WLPlayer && [video isEqualToString:WLVideo]) return;
+    WLClose();
+    WLPlayer=player; WLVideo=[video copy];
+    WLBegin(video,MAX(0,WLPosition(player)));
+    WLSync();
+}
+
+static void WLAlert(UIViewController *vc, NSString *msg) {
+    UIAlertController *d = [UIAlertController alertControllerWithTitle:@"視聴ログ" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [d addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    dispatch_async(dispatch_get_main_queue(), ^{ [vc presentViewController:d animated:YES completion:nil]; });
+}
+static void WLShowMode(UIViewController *vc) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"送信する回線"
+            message:@"どの設定でも、動画を見た記録は先にiPhoneに残ります。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        NSArray *modes = @[@"Wi-Fiのみ自動送信",@"モバイルデータでも自動送信",@"手動送信のみ"];
+        for (NSInteger i=0;i<(NSInteger)modes.count;i++) {
+            [sheet addAction:[UIAlertAction actionWithTitle:modes[i] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                [NSUserDefaults.standardUserDefaults setInteger:i forKey:WLModeKey];
+                WLManualDrain=NO; WLNextTry=0;
+                [WLTask cancel];
+                WLMessage=@"送信設定を変更しました";
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];
+        [vc presentViewController:sheet animated:YES completion:nil];
+    });
+}
+static void WLSharePending(UIViewController *vc) {
+    if (WLStorageOK) WLCheckpoint();
+    NSMutableDictionary *all = [WLArchive mutableCopy];
+    [all addEntriesFromDictionary:WLQueue];
+    if (!all.count) { WLAlert(vc,@"端末に書き出せるログはありません。"); return; }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"sessions":all.allValues} options:0 error:nullptr];
+    NSURL *dir = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+    NSURL *file = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"WatchLedger-local-%@.json",NSUUID.UUID.UUIDString]];
+    if (![data writeToURL:file options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:nullptr]) {
+        WLAlert(vc,@"書き出しに失敗しました。空き容量を確認してください。"); return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+        share.popoverPresentationController.sourceView = vc.view;
+        share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(vc.view.bounds),CGRectGetMidY(vc.view.bounds),1,1);
+        share.completionWithItemsHandler = ^(__unused UIActivityType type, __unused BOOL completed,
+            __unused NSArray *items, __unused NSError *error) {
+            [NSFileManager.defaultManager removeItemAtURL:file error:nullptr];
+        };
+        [vc presentViewController:share animated:YES completion:nil];
+    });
+}
+void WLConfigure(UIViewController *vc) {
+    WLInit();
+    NSString *details = WLEndpoint ?
+        [NSString stringWithFormat:@"%@\n%@%@\n未送信 %lu件・送信済み端末保管 %lu件\nログ領域 %.1f MiB / %@\n%@",
+        WLEndpoint,WLModeText(),WLPaused()?@"（停止中）":@"",(unsigned long)WLQueue.count,
+        (unsigned long)WLArchive.count,(double)WLFileBytes/MiB,WLMessage,
+        WLStorageOK?WLWarningText(WLWarning()):@""] :
+        @"既定では記録しません。有効にすると、動画ID・再生位置・倍速・時刻をあなたが指定するサーバーに送ります。YouTubeのログイン情報は送信しません。";
+    UIAlertController *d = [UIAlertController alertControllerWithTitle:@"視聴ログの同期" message:details preferredStyle:UIAlertControllerStyleAlert];
+    [d addAction:[UIAlertAction actionWithTitle:@"閉じる" style:UIAlertActionStyleCancel handler:nil]];
+    if (WLEndpoint) {
+        [d addAction:[UIAlertAction actionWithTitle:@"今すぐ同期" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            if (WLPaused()) { WLAlert(vc,@"先に記録・同期を再開してください。"); return; }
+            WLCheckpoint(); WLNextTry=0; WLNextPrune=0; WLManualDrain=YES; WLSync();
+        }]];
+        [d addAction:[UIAlertAction actionWithTitle:@"送信する回線を選ぶ" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WLShowMode(vc);
+        }]];
+        [d addAction:[UIAlertAction actionWithTitle:@"端末にあるログを書き出す" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WLSharePending(vc);
+        }]];
+        [d addAction:[UIAlertAction actionWithTitle:WLPaused()?@"記録・同期を再開":@"記録・同期を停止（ログは残す）"
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+                BOOL pause = !WLPaused();
+                if (pause) { WLClose(); [WLTask cancel]; WLManualDrain=NO; }
+                [NSUserDefaults.standardUserDefaults setBool:pause forKey:WLPauseKey];
+                if (!pause) { WLNextTry=0; WLTick(); }
+            }]];
+    } else {
+        [d addTextFieldWithConfigurationHandler:^(UITextField *t) {
+            t.placeholder=@"https://watch.example.com"; t.keyboardType=UIKeyboardTypeURL;
+            t.autocorrectionType=UITextAutocorrectionTypeNo; t.autocapitalizationType=UITextAutocapitalizationTypeNone;
+        }];
+        [d addTextFieldWithConfigurationHandler:^(UITextField *t) {
+            t.placeholder=@"端末専用トークン"; t.secureTextEntry=YES;
+            t.autocorrectionType=UITextAutocorrectionTypeNo; t.autocapitalizationType=UITextAutocapitalizationTypeNone;
+        }];
+        __weak UIAlertController *weak = d;
+        if (WLQueue.count || WLArchive.count) {
+            d.message = WLMessage;
+            [d addAction:[UIAlertAction actionWithTitle:@"端末にあるログを書き出す" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+                WLSharePending(vc);
+            }]];
+        }
+        [d addAction:[UIAlertAction actionWithTitle:@"記録を有効にする" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            NSString *url = [weak.textFields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSString *token = [weak.textFields[1].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (!WLStorageOK || !WLURL(url) || !WLMatches(token,@"\\A[A-Za-z0-9_-]{32,128}\\z")) {
+                WLAlert(vc,@"HTTPSのサーバーURLと端末専用トークンを確認してください。"); return;
+            }
+            if (!WLWritePair(@{@"endpoint":url,@"token":token})) {
+                WLAlert(vc,@"この署名ではキーを保存できません。記録は開始していません。"); return;
+            }
+            WLEndpoint=url; WLToken=token; WLNextTry=0;
+            WLStartTimer();
+        }]];
+    }
+    [vc presentViewController:d animated:YES completion:nil];
+}
