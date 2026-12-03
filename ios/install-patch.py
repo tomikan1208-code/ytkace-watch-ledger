@@ -23,6 +23,42 @@ edits = {
                YTKACEVideoIDFromObject(playbackData) ?: YTKACEVideoIDFromObject(receiver));
 
     if (!YTKACESponsorBlockEnabled()) {''')],
+    "Tweak/Settings/NativeSettingsEntry.mm": [
+        ('#import "YTKACERootOptionsController.h"',
+         '#import "YTKACERootOptionsController.h"\n#import "../PrivateWatchLedger/WatchLedger.h"'),
+        ('        @{@"kind": @"search"},\n',
+         '        @{@"kind": @"search"},\n        @{@"kind": @"watch-ledger"},\n'),
+        ('static id YTKACENativeSearchRow(id settingsController) {',
+         '''static id YTKACENativeWatchLedgerRow(id settingsController) {
+    Class itemClass = NSClassFromString(@"YTSettingsSectionItem");
+    SEL plain = NSSelectorFromString(
+        @"itemWithTitle:accessibilityIdentifier:detailTextBlock:selectBlock:");
+    if (itemClass == Nil || ![itemClass respondsToSelector:plain]) return nil;
+
+    __weak id weakController = settingsController;
+    BOOL (^select)(id, NSUInteger) = ^BOOL(id cell, __unused NSUInteger index) {
+        UIResponder *source = [cell isKindOfClass:UIResponder.class] ? cell : nil;
+        while (source != nil && ![source isKindOfClass:UIViewController.class]) {
+            source = source.nextResponder;
+        }
+        id candidate = source ?: weakController;
+        if (![candidate isKindOfClass:UIViewController.class]) return NO;
+        UIViewController *presenter = (UIViewController *)candidate;
+        if (presenter.viewIfLoaded.window == nil || presenter.presentedViewController != nil) return NO;
+        WLConfigure(presenter);
+        return YES;
+    };
+    return ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(
+        itemClass, plain, @"視聴ログの同期", @"PrivateWatchLedgerSettingsItem", nil, [select copy]);
+}
+
+static id YTKACENativeSearchRow(id settingsController) {'''),
+        ('            item = YTKACENativeSearchRow(settingsController);\n',
+         '''            item = YTKACENativeSearchRow(settingsController);
+        } else if ([kind isEqualToString:@"watch-ledger"]) {
+            item = YTKACENativeWatchLedgerRow(settingsController);
+'''),
+    ],
     "Tweak/Settings/YTKACERootOptionsController.mm": [
         ('#import "YTKACERootOptionsController.h"',
          '#import "YTKACERootOptionsController.h"\n#import "../PrivateWatchLedger/WatchLedger.h"'),

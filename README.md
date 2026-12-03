@@ -22,7 +22,7 @@ iPhoneで再生 → YTKACEの追加モジュール → iPhoneに保存 → HTTPS
                                               自分専用の閲覧画面 / JSON
 ```
 
-- 既定は記録なし。YTKACEの設定下部「視聴ログの同期」で、保存先URLと書き込み専用トークンを登録した端末だけ記録する。トークンはKeychainに保存。
+- 既定は記録なし。アプリ内の「YouTubeの設定 → YTKACE」の上部、またはYTKACEタブの歯車から設定最下部にある「視聴ログの同期」で、保存先URLと書き込み専用トークンを登録した端末だけ記録する。トークンはKeychainに保存。
 - 送信先は自分で指定するHTTPSホストのみ。リダイレクトやYouTubeへの認証連携は行わない。
 - アプリがアンインストールされても同期済みデータはサーバーに残る。再設定に備えて、閲覧パスワードと端末トークンはアプリ外のパスワードマネージャーに保存する。未送信データはアプリ削除で失われることがある。
 - 0.25秒を目安に再生位置を取得し、連続する同じ倍速の区間をまとめる。再生状態・倍速が不明な区間は視聴時間から除外し、画面を開いたイベントだけでも残す。
@@ -87,7 +87,7 @@ docker compose up -d --build
    py -3 .\replace-ytkace-dylib.py ".\元のYTKACE.ipa" ".\YTKACE.dylib" ".\YTKACE-Ledger-Test.ipa"
    ```
 3. iPhoneをUSBでつなぎ、新しいIPAをSideloadlyに入れる。Advanced Optionsでアプリ名を `YTKACE Ledger Test` にし、Bundle IDは現在のYTKACEとは別（例：`org.watchledger.ytkace.test`）にして、Apple ID Sideloadで署名・インストールする。Tweak Injectionは使わない。空きのアプリ枠がなければ中断し、元のアプリを削除しない。 [Sideloadly公式ガイド](https://sideloadly.io/)
-4. テスト版の設定「視聴ログの同期」で自分のWorker URLと書き込み専用 `LEDGER_TOKEN` を登録する。閲覧パスワードは入れない。Wi-Fiで短い動画を1本再生し、動画を閉じてからダッシュボードを更新する。元アプリの設定やダウンロードはテスト版に引き継がれない。
+4. テスト版で「YouTubeの設定 → YTKACE → 視聴ログの同期」を開く。YTKACEタブを表示する必要はない。自分のWorker URLと書き込み専用 `LEDGER_TOKEN` を登録する。閲覧パスワードは入れない。Wi-Fiで短い動画を1本再生し、動画を閉じてからダッシュボードを更新する。元アプリの設定やダウンロードはテスト版に引き継がれない。
 
 GitHubに公開するのは追加済みdylib・補助スクリプト・チェックサムだけ。YouTubeアプリ本体、IPA、署名情報は公開しない。Sideloadlyでの署名や、iPhoneでの起動と同期は実機での確認が必要。
 
