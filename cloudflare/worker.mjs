@@ -38,7 +38,7 @@ export function valid(d) {
 }
 async function secureEqual(a,b) {
   const hashed = await Promise.all([a,b].map(s=>crypto.subtle.digest("SHA-256",enc.encode(s))));
-  if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(...hashed);
+  if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(hashed[0],hashed[1]);
   const [x,y]=hashed.map(h=>new Uint8Array(h)); let diff = 0;
   for(let j=0;j<x.length;j++) diff |= x[j]^y[j];
   return diff === 0;
@@ -53,7 +53,7 @@ async function payload(req) {
     throw 415;
   if (!req.body) throw 400;
   if (Number(req.headers.get("Content-Length"))>128000) throw 413;
-  const reader=req.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
+  const reader=req.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:false});
   let bytes=0, body="";
   try {
     while(true) {
@@ -79,10 +79,11 @@ const thumbnailMaxBytes = 1_048_576;
 async function fetchThumbnail(video) {
   try {
     // Do not forward request headers, credentials or the source page URL.
-    const upstream = await fetch(`https://i.ytimg.com/vi/${video}/hqdefault.jpg`, {
-      method:"GET", redirect:"manual", cache:"no-store", referrerPolicy:"no-referrer", signal:AbortSignal.timeout(5000),
-      headers:{Accept:"image/jpeg"},
-    });
+    const upstreamOptions = {
+      method:"GET", redirect:/** @type {const} */ ("manual"), cache:/** @type {const} */ ("no-store"),
+      referrerPolicy:"no-referrer", signal:AbortSignal.timeout(5000),headers:{Accept:"image/jpeg"},
+    };
+    const upstream = await fetch(`https://i.ytimg.com/vi/${video}/hqdefault.jpg`,upstreamOptions);
     if (upstream.status !== 200 || upstream.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "image/jpeg" ||
         Number(upstream.headers.get("Content-Length")) > thumbnailMaxBytes || !upstream.body) {
       if (upstream.body) await upstream.body.cancel();
