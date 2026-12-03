@@ -9,7 +9,7 @@ permissions:
 jobs:
   ios-compile:
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -22,6 +22,8 @@ jobs:
           git -C "$src" fetch -q --depth 1 https://github.com/itzzace/ytkace.git 585e6f4064ec6591ebc566b617f348db628cc9cc
           git -C "$src" checkout -q --detach FETCH_HEAD
           python3 tests/check-ytkace-link.py "$src"
+      - name: Exercise retention across iPhone Simulator relaunch
+        run: sh tests/check-ios-simulator.sh
   cloud-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10

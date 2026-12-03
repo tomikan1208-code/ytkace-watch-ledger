@@ -107,6 +107,32 @@ static BOOL WLWritePair(NSDictionary *pair) {
     }
     return r == errSecSuccess;
 }
+static BOOL WLLoadFile() {
+    if ([NSFileManager.defaultManager fileExistsAtPath:WLFile.path]) {
+        NSData *data = [NSData dataWithContentsOfURL:WLFile];
+        id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
+        if (![decoded isKindOfClass:NSDictionary.class]) {
+            WLMessage = @"未送信ログが読み込めません";
+            return NO;
+        }
+        NSDictionary *envelope = decoded;
+        NSDictionary *pending = envelope[@"sessions"], *archive = envelope[@"archive"] ?: @{};
+        if (![pending isKindOfClass:NSDictionary.class] || ![archive isKindOfClass:NSDictionary.class]) {
+            WLMessage = @"端末のログ形式を読み込めません。上書きしていません";
+            return NO;
+        }
+        [WLQueue addEntriesFromDictionary:pending];
+        [WLArchive addEntriesFromDictionary:archive];
+        WLFileBytes = data.length;
+        if ((pending.count || archive.count) &&
+            (![envelope[@"destination"] isEqual:WLEndpoint] ||
+             ![envelope[@"binding"] isEqual:WLTokenFingerprint()])) {
+            WLMessage = @"保存済みログと同期設定が一致しません。上書きは停止しました";
+            return NO;
+        }
+    }
+    return YES;
+}
 static void WLInit() {
     if (WLReady) return;
     WLReady = YES;
@@ -131,30 +157,7 @@ static void WLInit() {
     }
     // Keep the old filename so upgrading preserves the pre-existing queue.
     WLFile = [dir URLByAppendingPathComponent:@"pending.json"];
-    if ([NSFileManager.defaultManager fileExistsAtPath:WLFile.path]) {
-        NSData *data = [NSData dataWithContentsOfURL:WLFile];
-        id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr] : nil;
-        if (![decoded isKindOfClass:NSDictionary.class]) {
-            WLMessage = @"未送信ログが読み込めません";
-            return;
-        }
-        NSDictionary *envelope = decoded;
-        NSDictionary *pending = envelope[@"sessions"], *archive = envelope[@"archive"] ?: @{};
-        if (![pending isKindOfClass:NSDictionary.class] || ![archive isKindOfClass:NSDictionary.class]) {
-            WLMessage = @"端末のログ形式を読み込めません。上書きしていません";
-            return;
-        }
-        [WLQueue addEntriesFromDictionary:pending];
-        [WLArchive addEntriesFromDictionary:archive];
-        WLFileBytes = data.length;
-        if ((pending.count || archive.count) &&
-            (![envelope[@"destination"] isEqual:WLEndpoint] ||
-             ![envelope[@"binding"] isEqual:WLTokenFingerprint()])) {
-            WLMessage = @"保存済みログと同期設定が一致しません。上書きは停止しました";
-            return;
-        }
-    }
-    WLStorageOK = YES;
+    WLStorageOK = WLLoadFile();
 }
 static BOOL WLPersist() {
     if (!WLStorageOK) return NO;
@@ -320,6 +323,19 @@ static void WLPrune() {
     [WLTask resume];
 }
 
+static void WLAcknowledge(NSString *sid, NSDictionary *payload) {
+    if (![WLQueue[sid][@"revision"] isEqual:payload[@"revision"]]) return;
+    NSDictionary *previous = WLArchive[sid];
+    WLArchive[sid] = payload;
+    [WLQueue removeObjectForKey:sid];
+    if (!WLPersist()) {
+        WLQueue[sid] = payload;
+        if (previous) WLArchive[sid] = previous;
+        else [WLArchive removeObjectForKey:sid];
+        WLNextTry = WLNow()+5000;
+    } else [WLReplicaMissing removeObject:sid];
+}
+
 static void WLSync() {
     if (WLPaused() || (WLMode()==2 && !WLManualDrain)) return;
     if (!WLStorageOK || WLInFlight || !WLToken.length) return;
@@ -366,17 +382,7 @@ static void WLSync() {
                     WLMessage = [NSString stringWithFormat:@"最終送信成功 / クラウド容量 %.1f%%",percent];
                 }
                 WLBackoff = 5; WLNextTry = 0;
-                if ([WLQueue[sid][@"revision"] isEqual:payload[@"revision"]]) {
-                    NSDictionary *previous = WLArchive[sid];
-                    WLArchive[sid] = payload;
-                    [WLQueue removeObjectForKey:sid];
-                    if (!WLPersist()) {
-                        WLQueue[sid] = payload;
-                        if (previous) WLArchive[sid] = previous;
-                        else [WLArchive removeObjectForKey:sid];
-                        WLNextTry = WLNow()+5000;
-                    } else [WLReplicaMissing removeObject:sid];
-                }
+                WLAcknowledge(sid,payload);
             } else {
                 WLManualDrain = NO;
                 if (status==507) { WLCloudLevel = 3; WLMessage = @"クラウドの容量上限。未送信ログはiPhoneに保持中"; }
