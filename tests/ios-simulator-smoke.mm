@@ -16,6 +16,30 @@ static void require(BOOL ok, NSString *message) {
 @implementation LedgerSmokeVideo
 @end
 
+// Synthetic view controllers named like the pinned client to exercise containment.
+@interface YTShortsPlayerViewController : UIViewController
+@end
+@implementation YTShortsPlayerViewController
+@end
+@interface YTWatchViewController : UIViewController
+@end
+@implementation YTWatchViewController
+@end
+
+static void CheckPlaybackSurface(UIWindow *window) {
+    UIViewController *host=window.rootViewController;
+    UIViewController *shorts=[YTShortsPlayerViewController new], *watch=[YTWatchViewController new];
+    UIViewController *player=[UIViewController new];
+    require(WLPlaybackSurface(player)==nil,@"detached player guessed a surface");
+    [host addChildViewController:shorts]; [host.view addSubview:shorts.view]; [shorts didMoveToParentViewController:host];
+    [shorts addChildViewController:watch]; [shorts.view addSubview:watch.view]; [watch didMoveToParentViewController:shorts];
+    [watch addChildViewController:player]; [watch.view addSubview:player.view]; [player didMoveToParentViewController:watch];
+    require([WLPlaybackSurface(player) isEqual:@"shorts"],@"did not find Shorts above shared watch layer");
+    [watch willMoveToParentViewController:nil]; [watch.view removeFromSuperview]; [watch removeFromParentViewController];
+    [host addChildViewController:watch]; [host.view addSubview:watch.view]; [watch didMoveToParentViewController:host];
+    require([WLPlaybackSurface(player) isEqual:@"regular"],@"did not detect normal watch surface");
+}
+
 static id SmokeCachedResponse(NSString *video) {
     return [video isEqual:@"aaaaaaaaaaa"] ?
         @{@"playerData":@{@"videoDetails":@{@"videoId":video,@"author":@"番組/Ch"}}} : nil;
@@ -58,6 +82,7 @@ static void CheckMetadataDigest() {
         if ([phase isEqual:@"write"]) {
             require(!WLQueue.count && !WLArchive.count,@"store was not empty");
             CheckMetadataDigest();
+            CheckPlaybackSurface(self.window);
             NSMutableString *emoji=[NSMutableString new];
             for (NSUInteger n=0;n<200;++n) [emoji appendString:@"😀"];
             NSString *longValue=[NSString stringWithFormat:@"  %@😀x  ",emoji];
@@ -66,7 +91,7 @@ static void CheckMetadataDigest() {
             require([WLMetadataText(@" タイトル\n改行\x7F チャンネル ") isEqual:@"タイトル 改行  チャンネル"],
                     @"control characters were not sanitized");
             WLVideo=@"aaaaaaaaaaa";
-            WLBegin(@"aaaaaaaaaaa",0);
+            WLBegin(@"aaaaaaaaaaa",0,@"shorts");
             require(WLCurrent!=nil,@"cannot start recording");
             long long firstRevision=[WLCurrent[@"revision"] longLongValue];
             WLFindMetadata(@{@"contentPlayerResponse":@{@"videoDetails":@{
@@ -95,7 +120,7 @@ static void CheckMetadataDigest() {
             WLFile=correct;
             WLAcknowledge(sid,payload);
             require(!WLQueue[sid] && WLArchive[sid]==payload,@"confirmed log not stored on the phone");
-            WLBegin(@"bbbbbbbbbbb",0);
+            WLBegin(@"bbbbbbbbbbb",0,nil);
             require(!WLCurrent[@"title"] && !WLCurrent[@"channel"],@"video transition leaked old metadata");
             WLClose();
             require(WLQueue.count==1 && WLArchive.count==1,@"next pending not retained");
@@ -103,6 +128,7 @@ static void CheckMetadataDigest() {
             require(WLQueue.count==1 && WLArchive.count==1,@"record missing after relaunch");
             NSDictionary *sent=WLArchive.allValues.firstObject, *pending=WLQueue.allValues.firstObject;
             require([sent[@"video"] isEqual:@"aaaaaaaaaaa"] && [pending[@"video"] isEqual:@"bbbbbbbbbbb"],@"bad history split");
+            require([sent[@"surface"] isEqual:@"shorts"] && !pending[@"surface"],@"playback surface did not persist correctly");
             require([sent[@"events"][1] isEqual:@[@"watch",@0,@10000,@2000,@5000]],@"playback interval changed");
             require([sent[@"title"] isEqual:@"試聴/😀 \"test\" \\ after"] &&
                     [sent[@"channel"] isEqual:@"番組/Ch"] && !pending[@"title"],@"metadata not preserved after relaunch");
