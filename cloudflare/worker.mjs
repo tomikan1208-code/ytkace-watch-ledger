@@ -1,6 +1,8 @@
+import {dashboardOptions, pageHeaders, readForDashboard, renderDashboard} from "./dashboard.mjs";
 const short = /^[A-Za-z0-9_-]{11}$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const secret = /^[A-Za-z0-9_-]{32,128}$/;
+const digestPattern = /^[a-f0-9]{64}$/;
 const states = new Set(["open", "play", "pause", "unknown", "waiting", "end"]);
 const enc = new TextEncoder();
 const int = (x, min, max) => Number.isSafeInteger(x) && x >= min && x <= max;
@@ -34,6 +36,9 @@ async function secureEqual(a,b) {
   for(let j=0;j<x.length;j++) diff |= x[j]^y[j];
   return diff === 0;
 }
+const canonical = (d) => JSON.stringify(d,["events","id","revision","started","video"]);
+const shaHex = async (s) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(s))),
+  n=>n.toString(16).padStart(2,"0")).join("");
 async function payload(req) {
   if ((req.headers.get("Content-Type")||"").split(";")[0].toLowerCase()!=="application/json")
     throw 415;
@@ -77,12 +82,17 @@ export default {
     if(!auth.startsWith("Bearer ") || !(await secureEqual(auth.slice(7),token))) return response(401,"write_auth");
     if(req.method!=="GET") return response(405,"method",{Allow:"GET"});
     const id=u.searchParams.get("id"), revision=Number(u.searchParams.get("revision"));
-    if(!matches(uuid,id) || !int(revision,1,Number.MAX_SAFE_INTEGER)) return response(400,"invalid_revision");
+    const video=req.headers.get("X-WatchLedger-Video"), at=Number(req.headers.get("X-WatchLedger-Started")),
+          digest=req.headers.get("X-WatchLedger-Digest");
+    if(!matches(uuid,id) || !int(revision,1,Number.MAX_SAFE_INTEGER) || !matches(short,video) ||
+       !int(at,1577836800000,4102444800000) || !matches(digestPattern,digest))
+      return response(400,"invalid_replica_request");
     try {
-      // Bind a first-primary D1 session when available. A stale absence would also fail closed.
       const primary=typeof db.withSession==="function"?db.withSession("first-primary"):db;
-      const row=await primary.prepare("SELECT 1 AS present FROM sessions WHERE id=? AND revision>=?").bind(id,revision).first();
-      return row ? response(204,null,{"X-WatchLedger-Replica":"verified"}) : response(404,"replica_not_verified");
+      const row=await primary.prepare("SELECT video,started,revision,body FROM sessions WHERE id=? AND revision>=?").bind(id,revision).first();
+      const sameIdentity=row && row.video===video && row.started===at;
+      const present=sameIdentity && (row.revision > revision || await shaHex(canonical(JSON.parse(row.body)))===digest);
+      return present ? response(204,null,{"X-WatchLedger-Replica":"verified"}) : response(404,"replica_not_verified");
     } catch(e) { return dbError(e); }
   }
   if(u.pathname==="/api/v1/session") {
@@ -92,13 +102,18 @@ export default {
     try {d=await payload(req);} catch(e) {return response(typeof e==="number"?e:400,"invalid_body");}
     if(!valid(d)) return response(400,"invalid_session");
     try {
-      const changed=await db.prepare(UPSERT).bind(d.id,d.video,d.started,d.revision,JSON.stringify(d)).first();
-      if(!changed) {
-        const current=await db.prepare("SELECT video,started,revision FROM sessions WHERE id=?").bind(d.id).first();
+      const write=await db.prepare(UPSERT).bind(d.id,d.video,d.started,d.revision,canonical(d)).all();
+      if(!write.results.length) {
+        const current=await db.prepare("SELECT video,started,revision,body FROM sessions WHERE id=?").bind(d.id).first();
         if(!current || current.video!==d.video || current.started!==d.started) return response(409,"session_conflict");
         if(current.revision<d.revision) return response(503,"retry_revision");
+        if(current.revision===d.revision && canonical(JSON.parse(current.body))!==canonical(d))
+          return response(409,"revision_conflict");
       }
-      return response(204);
+      const bytes=write.meta?.size_after, limit=Number(env.LEDGER_D1_LIMIT_BYTES);
+      const quota=int(bytes,0,Number.MAX_SAFE_INTEGER) && int(limit,1,Number.MAX_SAFE_INTEGER)
+        ? {"X-WatchLedger-D1-Used":String(bytes),"X-WatchLedger-D1-Limit":String(limit)} : {};
+      return response(204,null,quota);
     } catch(e) { return dbError(e); }
   }
   if(!auth.startsWith("Basic ") || !(await secureEqual(auth.slice(6),btoa(account+":"+password))))
@@ -121,8 +136,11 @@ export default {
     } catch(e) { return dbError(e); }
   }
   if(u.pathname==="/") {
-    return new Response("Private Watch Ledger: Cloudflare API ready. The analysis dashboard is not installed yet.",
-      {headers:{"Content-Type":"text/plain; charset=utf-8","Cache-Control":"private, no-store"}});
+    const options=dashboardOptions(u);
+    if(!options) return response(400,"invalid_dashboard_filter");
+    try {
+      return new Response(renderDashboard(options,await readForDashboard(db,options)),{headers:pageHeaders});
+    } catch(e) { return dbError(e); }
   }
   return response(404,"not_found");
  }

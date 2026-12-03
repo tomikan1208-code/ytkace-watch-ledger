@@ -7,6 +7,8 @@ preview_urls = false
 enabled = false
 [vars]
 LEDGER_USER = "owner"
+# Conservative warning target for one D1 on Workers Free; never changes billing.
+LEDGER_D1_LIMIT_BYTES = "500000000"
 [[d1_databases]]
 binding = "DB"
 database_name = "private-watch-ledger"

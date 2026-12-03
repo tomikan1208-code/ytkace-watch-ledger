@@ -2,6 +2,7 @@ const { createRequire }=require('node:module');
 const { resolve }=require('node:path');
 const assert=require('node:assert/strict');
 const { readFileSync }=require('node:fs');
+const { replicaHeaders }=require("./replica_helpers.cjs");
 const { randomUUID }=require('node:crypto');
 
 const source=process.env.MINIFLARE_ROOT;
@@ -27,10 +28,16 @@ const { Miniflare }=source ? createRequire(resolve(source,'package.json'))('mini
   const r=await mf.dispatchFetch('https://example.test/api/v1/backup',{
     headers:{Authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
   assert.equal(r.status,200);assert.deepEqual((await r.json()).sessions,[{...d,revision:2}]);
-  const check=(rev)=>mf.dispatchFetch('https://example.test/api/v1/replica?id='+d.id+'&revision='+rev,
-    {headers:{Authorization:'Bearer '+token}});
-  assert.equal((await check(2)).status,204);
+  const check=(rev,x=d)=>mf.dispatchFetch('https://example.test/api/v1/replica?id='+d.id+'&revision='+rev,
+    {headers:replicaHeaders({...x,revision:rev},token)});
+  const verified=await check(2);
+  assert.equal(verified.status,204);
+  assert.equal(verified.headers.get("X-WatchLedger-Replica"),"verified");
+  assert.equal((await check(2,{...d,events:[["open",0,0,0,0]]})).status,404);
   assert.equal((await check(3)).status,404);
-  console.log('Cloudflare local Worker and D1 end-to-end passed');
+  const ui=await mf.dispatchFetch('https://example.test/?range=all&video='+d.video,{
+    headers:{Authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
+  assert.equal(ui.status,200); assert.match(await ui.text(),/視聴セッション/);
+  console.log('Cloudflare local Worker, D1, replica and dashboard passed');
  } finally { await mf.dispose(); }
 })().catch(e=>{console.error(e);process.exitCode=1;});

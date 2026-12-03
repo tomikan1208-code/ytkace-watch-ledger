@@ -100,9 +100,13 @@ def main():
     try:
         with a.backup.open(encoding="utf-8") as f:
             d = json.load(f)
-        if d["version"] != 1 or not isinstance(d["sessions"], list):
+        if isinstance(d, list):  # Local Python/SQLite server's older /export.json format.
+            sessions=d
+        elif isinstance(d, dict) and d.get("version")==1 and isinstance(d.get("sessions"),list):
+            sessions=d["sessions"]
+        else:
             raise ValueError("Unknown backup format")
-        print(json.dumps(summarize(d["sessions"], a.utc_offset_minutes, a.max_gap_minutes, a.video),
+        print(json.dumps(summarize(sessions, a.utc_offset_minutes, a.max_gap_minutes, a.video),
                          ensure_ascii=False, indent=2))
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
         p.exit(1, f"{exc}\n")

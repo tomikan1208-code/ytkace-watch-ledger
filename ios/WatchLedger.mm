@@ -21,7 +21,7 @@ static NSMutableSet *WLReplicaMissing;
 static NSString *const WLPauseKey = @"WatchLedger.Paused";
 static Space WLFileBytes, WLFreeBytes = UINT64_MAX;
 static long long WLCheckedFree, WLNextPrune, WLRetryWrite;
-static int WLShownWarning;
+static int WLShownWarning, WLCloudLevel, WLShownCloud;
 static NSURL *WLFile;
 static BOOL WLReady, WLInFlight, WLSaved, WLStorageOK, WLWriteFailed;
 static NSString *WLMessage;
@@ -56,6 +56,16 @@ static NSString *WLTokenFingerprint() {
     unsigned char out[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(b.bytes, (CC_LONG)b.length, out);
     return [[NSData dataWithBytes:out length:sizeof(out)] base64EncodedStringWithOptions:0];
+}
+static NSString *WLContentDigest(NSDictionary *session) {
+    // The persisted payload has fixed ASCII keys and integer arrays. Match Worker's canonical order.
+    NSData *bytes = [NSJSONSerialization dataWithJSONObject:session options:NSJSONWritingSortedKeys error:nullptr];
+    if (!bytes) return nil;
+    unsigned char sum[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, sum);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:2 * sizeof(sum)];
+    for (unsigned char b : sum) [hex appendFormat:@"%02x", (unsigned int)b];
+    return hex;
 }
 static NSURL *WLURL(NSString *s) {
     NSURLComponents *p = [NSURLComponents componentsWithString:s ?: @""];
@@ -224,8 +234,15 @@ static NSString *WLWarningText(int severity) {
 
 static void WLWarnIfNeeded() {
     int severity = WLWarning();
-    if (!severity) { WLShownWarning = 0; return; }
-    if (severity <= WLShownWarning || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (severity < WLShownWarning) WLShownWarning = severity;
+    if (WLCloudLevel < WLShownCloud) WLShownCloud = WLCloudLevel;
+    BOOL showLocal = severity > WLShownWarning;
+    BOOL showCloud = WLCloudLevel > WLShownCloud;
+    if ((!showLocal && !showCloud) || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    NSString *text = showLocal ? WLWarningText(severity) :
+        WLCloudLevel==3 ? @"クラウドが満杯です。新しいログはiPhoneに保持しています。PCへバックアップしてください。" :
+        WLCloudLevel==2 ? @"クラウドの保存枠が95%を超えました。PCへバックアップするか、クラウドの空き容量を確認してください。" :
+        @"クラウドの保存枠が80%を超えました。設定から同期状況を確認できます。";
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (scene.activationState != UISceneActivationStateForegroundActive ||
             ![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -233,9 +250,10 @@ static void WLWarnIfNeeded() {
             UIViewController *vc = win.rootViewController;
             if (!win.isKeyWindow || !vc || vc.presentedViewController) continue;
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"視聴ログの保存"
-                 message:WLWarningText(severity) preferredStyle:UIAlertControllerStyleAlert];
+                 message:text preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-            WLShownWarning = severity;
+            if (showLocal) WLShownWarning = severity;
+            else WLShownCloud = WLCloudLevel;
             [vc presentViewController:alert animated:YES completion:nil];
             return;
         }
@@ -266,6 +284,12 @@ static void WLPrune() {
     request.allowsCellularAccess = WLMode()==1;
     request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     [request setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
+    NSString *digest = WLContentDigest(payload);
+    if (!digest) { WLNextPrune = WLNow()+60000; return; }
+    [request setValue:digest forHTTPHeaderField:@"X-WatchLedger-Digest"];
+    [request setValue:payload[@"video"] forHTTPHeaderField:@"X-WatchLedger-Video"];
+    [request setValue:[payload[@"started"] stringValue] forHTTPHeaderField:@"X-WatchLedger-Started"];
+
     [request setValue:[@"Bearer " stringByAppendingString:WLToken] forHTTPHeaderField:@"Authorization"];
     NSString *sentEndpoint = WLEndpoint, *sentToken = WLToken;
     NSInteger sentMode = WLMode();
@@ -299,7 +323,7 @@ static void WLPrune() {
 static void WLSync() {
     if (WLPaused() || (WLMode()==2 && !WLManualDrain)) return;
     if (!WLStorageOK || WLInFlight || !WLToken.length) return;
-    if (WLNow()<WLNextTry) { WLPrune(); return; }
+    if (WLWriteFailed || WLNow()<WLNextTry) { WLPrune(); return; }
     if (!WLQueue.count) {
         WLPrune();
         // Manual mode only authorizes explicit upload, not background checks.
@@ -333,6 +357,14 @@ static void WLSync() {
             NSInteger status = [res isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)res).statusCode : 0;
             if (!error && status == 204) {
                 WLMessage = @"最終送信成功";
+                NSHTTPURLResponse *http = (NSHTTPURLResponse *)res;
+                long long used = [http valueForHTTPHeaderField:@"X-WatchLedger-D1-Used"].longLongValue;
+                long long limit = [http valueForHTTPHeaderField:@"X-WatchLedger-D1-Limit"].longLongValue;
+                if (limit>0 && used>=0) {
+                    double percent = 100.0 * used / limit;
+                    WLCloudLevel = percent>=95 ? 2 : percent>=80 ? 1 : 0;
+                    WLMessage = [NSString stringWithFormat:@"最終送信成功 / クラウド容量 %.1f%%",percent];
+                }
                 WLBackoff = 5; WLNextTry = 0;
                 if ([WLQueue[sid][@"revision"] isEqual:payload[@"revision"]]) {
                     NSDictionary *previous = WLArchive[sid];
@@ -347,8 +379,9 @@ static void WLSync() {
                 }
             } else {
                 WLManualDrain = NO;
-                if (status==507) WLMessage = @"クラウドの容量上限。未送信ログはiPhoneに保持中";
+                if (status==507) { WLCloudLevel = 3; WLMessage = @"クラウドの容量上限。未送信ログはiPhoneに保持中"; }
                 else if (status==429) WLMessage = @"クラウドの日次上限。未送信ログはiPhoneに保持中";
+                else if (status==409) WLMessage = @"同じ記録に異なる内容があります。端末のコピーは保持しています";
                 else if (status==401 || status==403) WLMessage = @"認証エラー。未送信ログはiPhoneに保持中";
                 else if (status) WLMessage = [NSString stringWithFormat:@"同期エラー HTTP %ld。端末に保持中", (long)status];
                 else if (request.allowsCellularAccess) WLMessage = @"オフライン／接続エラー。端末に保持中";
