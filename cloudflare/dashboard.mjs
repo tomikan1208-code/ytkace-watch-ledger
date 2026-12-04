@@ -258,11 +258,13 @@ const appStyles = `
 .manage{font-size:.83rem;color:var(--ink);margin-top:.55rem}.manage summary{width:max-content;max-width:100%;min-height:2.2rem;padding:.42rem 0}
 .manage form,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem;margin:.35rem 0 .55rem}.manage button,.manage select,.actions button{font-size:.84rem}
 .description{margin:.55rem 0}.description span{font-size:.85rem}.title{font-size:clamp(1.25rem,5vw,1.8rem);line-height:1.32;overflow-wrap:anywhere}.title+small{display:block;color:var(--ink);margin-top:.18rem;overflow-wrap:anywhere}
-.app-videos{margin:0;padding:0;list-style:none}.app-videos li+li{border-top:1px solid var(--line)}.app-videos a{min-height:3.8rem;display:grid;grid-template-columns:min(25vw,6.75rem) minmax(0,1fr) .75rem;align-items:center;gap:.72rem;padding:.52rem 0;text-decoration:none}
-.app-videos a:is(:hover,:focus-visible){background:var(--fill)}.app-videos .name{font-weight:650;overflow-wrap:anywhere;line-height:1.3}
-.app-videos small{display:block;font-size:.77rem;color:var(--ink);font-weight:400;line-height:1.48;margin-top:.15rem}
-.app-videos img,.art{width:100%;aspect-ratio:16/9;border-radius:.43rem}.app-videos img,.cover{object-fit:cover;display:block;background:var(--fill)}.art{background:var(--fill);color:var(--ink);display:grid;place-items:center;font-size:.9rem}
-.cover{max-width:100%;width:min(100%,28rem);aspect-ratio:16/9;border-radius:.6rem;margin:0 0 .65rem}
+.app-videos{margin:0;padding:0;list-style:none}.app-videos li+li{border-top:1px solid var(--line)}.app-videos a{min-height:3.8rem;display:grid;grid-template-columns:clamp(7.25rem,43vw,10rem) minmax(0,1fr) .75rem;align-items:center;gap:.72rem;padding:.5rem 0;text-decoration:none}
+.app-videos a:is(:hover,:focus-visible){background:var(--fill)}.app-videos .name{min-width:0;font-weight:650;overflow-wrap:anywhere;line-height:1.22}.app-videos .row-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.app-videos small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-videos small{display:block;font-size:.77rem;color:var(--ink);font-weight:400;line-height:1.24;margin-top:.12rem}
+.thumb-frame,.art{width:100%;aspect-ratio:16/9;border-radius:.5rem;overflow:hidden;background:var(--fill)}
+.thumb-frame{position:relative;display:block}.thumb-frame img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover}
+.art{color:var(--ink);display:grid;place-items:center;font-size:.9rem}
+.cover{width:min(100%,20rem);margin:0 0 .65rem}
 .detail-figure{margin:.65rem 0}.scope.chips{margin-bottom:.9rem}.day-heading{color:var(--ink);font-size:.88rem;margin:1.05rem 0 .25rem}
 .activity{border-top:1px solid var(--line);padding-top:.6rem;margin-top:1.25rem}.activity>summary{font-size:.92rem;font-weight:650;padding:.35rem 0}
 @media(max-width:370px){.chips{gap:.3rem}.chips a{padding:.25rem .52rem;font-size:.8rem}.app-videos a{gap:.5rem}.top{grid-template-columns:auto 1fr auto}}
@@ -282,11 +284,11 @@ const href = (o, change) => e(pathFor(o,change));
 const hidden = (n,v) => v ? `<input type="hidden" name="${n}" value="${e(v)}">` : "";
 function thumb(id, detail=false) {
     return VIDEO_ID.test(id) && id.length===11 ?
-        `<img${detail?' class="cover"':''} src="/api/v1/thumbnail?video=${e(id)}" alt="" ${detail?'':'loading="lazy" '}decoding="async" referrerpolicy="no-referrer" width="320" height="180">` : "";
+        `<span class="thumb-frame${detail?' cover':''}"><img src="/api/v1/thumbnail?video=${e(id)}" alt="" ${detail?'':'loading="lazy" '}decoding="async" referrerpolicy="no-referrer" width="320" height="180"></span>` : "";
 }
 function appRow(opts, metadata, id, desc, session="") {
     const channel=channelLabel(metadata,id);
-    return `<li><a href="${href(opts,{video:id,session})}">${(opts.thumbnail&&thumb(id))||'<span class="art" aria-hidden="true">▶</span>'}<span class="name">${e(videoLabel(metadata,id))}${channel?`<small>${e(channel)}</small>`:""}<small>${e(desc)}</small></span><span aria-hidden="true">›</span></a></li>`;
+    return `<li><a href="${href(opts,{video:id,session})}">${(opts.thumbnail&&thumb(id))||'<span class="art" aria-hidden="true">▶</span>'}<span class="name"><span class="row-title">${e(videoLabel(metadata,id))}</span>${channel?`<small>${e(channel)}</small>`:""}<small>${e(desc)}</small></span><span aria-hidden="true">›</span></a></li>`;
 }
 function appVideos(options, sessions, stats) {
     const {metadata,videos}=stats;
