@@ -231,8 +231,10 @@ static BOOL smokeText(UIView *root, NSString *text) {
                 WLSessionPicker *picker=(WLSessionPicker *)nav.topViewController;
                 require(picker.rows.count==2,@"session picker included unrelated videos");
                 [picker tableView:picker.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:0]];
-                require(nav.topViewController==page && smokeText(page.view,@"この回の実再生 10秒") &&
-                    !smokeText(page.view,@"2×"),@"selected older session mixed with latest playback");
+                require(nav.topViewController==page,@"picker did not return to the same detail controller");
+                require([page.view.accessibilityIdentifier isEqual:@"WatchLedgerSingle"],@"older session did not enter single mode");
+                require(smokeText(page.view,@"この回の実再生 10秒"),@"older session's watch time was not 10 seconds");
+                require(!smokeText(page.view,@"2×"),@"older session included the latest session's 2x lane");
                 selector=(UISegmentedControl *)smokeView(page.view,@"WatchLedgerDetailScope");
                 selector.selectedSegmentIndex=0;
                 [selector sendActionsForControlEvents:UIControlEventValueChanged];

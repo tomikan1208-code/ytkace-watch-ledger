@@ -253,8 +253,10 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
 }
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [table deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.choose) self.choose(self.rows[indexPath.row]);
-    [self.navigationController popViewControllerAnimated:YES];
+    NSDictionary *selected=self.rows[indexPath.row];
+    void (^update)(NSDictionary *)=self.choose;
+    [self.navigationController popViewControllerAnimated:NO];
+    if (update) update(selected);
 }
 @end
 
@@ -433,7 +435,8 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
 }
 - (void)renderDetail:(UIViewController *)detail row:(NSDictionary *)row sessions:(NSArray<NSDictionary *> *)videoRows cumulative:(BOOL)cumulative {
     detail.title=@"動画の視聴ログ";
-    detail.view=[UIView new];
+    // Keep the root stable when returning from the system navigation stack.
+    for (UIView *child in [detail.view.subviews copy]) [child removeFromSuperview];
     detail.view.accessibilityIdentifier=cumulative?@"WatchLedgerCumulative":@"WatchLedgerSingle";
     detail.view.backgroundColor=UIColor.systemBackgroundColor;
     UIScrollView *scroll=[UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints=NO;
