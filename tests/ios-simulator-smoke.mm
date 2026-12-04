@@ -61,6 +61,16 @@ static void CheckMetadataDigest() {
     require([WLContentDigest(workerFixture) isEqual:@"db39afd6ac2f82074bdce7bb09a9c1fcb3f0ed6f48d585b09cd7d8e2169d5ea6"],
             @"shared Worker/Python/iOS golden payload digest changed");
 }
+static UIView *smokeView(UIView *root, NSString *identifier) {
+    if ([root.accessibilityIdentifier isEqual:identifier]) return root;
+    for (UIView *view in root.subviews) { UIView *match=smokeView(view,identifier); if (match) return match; }
+    return nil;
+}
+static BOOL smokeText(UIView *root, NSString *text) {
+    if ([root isKindOfClass:UILabel.class] && [((UILabel *)root).text isEqual:text]) return YES;
+    for (UIView *view in root.subviews) if (smokeText(view,text)) return YES;
+    return NO;
+}
 @interface LedgerSmokeDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
@@ -181,6 +191,10 @@ static void CheckMetadataDigest() {
                 [overlap[0][2] longLongValue]==130000 && [overlap[0][3] intValue]==2,@"rewind overlap counted incorrectly");
             NSDictionary *jitter=@{@"events":@[@[@"watch",@0,@5000,@1000,@5000],@[@"watch",@4800,@9000,@1000,@4200]]};
             require(WLHistoryRepeats(@[jitter]).count==0,@"same pass jitter counted as a rewatch");
+            NSDictionary *prior=@{@"id":@"92c1547c-0c9d-488e-b314-4b73df2b62d9",
+                @"video":sample[@"video"],@"started":@(now-28800000),@"revision":@1,
+                @"events":@[@[@"watch",@5000,@15000,@1000,@10000]]};
+            WLArchive[prior[@"id"]]=prior;
             UIGraphicsImageRenderer *fixture=[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(320,180)];
             for (NSDictionary *item in WLHistorySnapshot().allValues) {
                 UIColor *color=[item[@"surface"] isEqual:@"shorts"]?[UIColor colorWithRed:.50 green:.32 blue:.42 alpha:1]:
@@ -200,8 +214,31 @@ static void CheckMetadataDigest() {
             UITableViewCell *first=[history tableView:history.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
             require([(UIListContentConfiguration *)first.contentConfiguration image].size.width==320,@"cached thumbnail not shown");
 
-            if ([phase isEqual:@"detail"])
+            if ([phase isEqual:@"detail"]) {
+                [UIView setAnimationsEnabled:NO];
                 [history tableView:history.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+                UIViewController *page=nav.topViewController;
+                require([page.view.accessibilityIdentifier isEqual:@"WatchLedgerCumulative"] &&
+                    smokeText(page.view,@"実再生 2分12秒 · 2セッション"),@"video detail did not aggregate both sessions");
+                UISegmentedControl *selector=(UISegmentedControl *)smokeView(page.view,@"WatchLedgerDetailScope");
+                selector.selectedSegmentIndex=1;
+                [selector sendActionsForControlEvents:UIControlEventValueChanged];
+                require([page.view.accessibilityIdentifier isEqual:@"WatchLedgerSingle"] &&
+                    smokeText(page.view,@"この回の実再生 2分2秒"),@"switching modes changed the chosen session or retained total");
+                UIButton *choose=(UIButton *)smokeView(page.view,@"WatchLedgerChooseSession");
+                [choose sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
+                require([nav.topViewController isKindOfClass:WLSessionPicker.class],@"session picker did not open");
+                WLSessionPicker *picker=(WLSessionPicker *)nav.topViewController;
+                require(picker.rows.count==2,@"session picker included unrelated videos");
+                [picker tableView:picker.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:0]];
+                require(nav.topViewController==page && smokeText(page.view,@"この回の実再生 10秒") &&
+                    !smokeText(page.view,@"2×"),@"selected older session mixed with latest playback");
+                selector=(UISegmentedControl *)smokeView(page.view,@"WatchLedgerDetailScope");
+                selector.selectedSegmentIndex=0;
+                [selector sendActionsForControlEvents:UIControlEventValueChanged];
+                require(smokeText(page.view,@"実再生 2分12秒 · 2セッション"),@"switching back lost cumulative totals");
+                [UIView setAnimationsEnabled:YES];
+            }
 
         } else require(NO,@"unknown phase");
     } @catch (NSException *exc) { result=exc.reason; }

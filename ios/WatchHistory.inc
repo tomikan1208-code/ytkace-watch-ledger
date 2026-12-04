@@ -219,6 +219,45 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
     [track.heightAnchor constraintEqualToConstant:12].active=YES;
     [row addArrangedSubview:track]; [content addArrangedSubview:row];
 }
+@interface WLSessionPicker : UITableViewController
+@property(nonatomic,copy) NSArray<NSDictionary *> *rows;
+@property(nonatomic,copy) NSString *selectedID;
+@property(nonatomic,strong) NSDateFormatter *stamp;
+@property(nonatomic,copy) void (^choose)(NSDictionary *);
+@end
+@implementation WLSessionPicker
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title=@"視聴した回を選ぶ";
+    self.stamp=[NSDateFormatter new];
+    self.stamp.dateStyle=NSDateFormatterMediumStyle;
+    self.stamp.timeStyle=NSDateFormatterMediumStyle;
+    self.tableView.rowHeight=UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight=62;
+}
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
+    (void)table; (void)section; return (NSInteger)self.rows.count;
+}
+- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell=[table dequeueReusableCellWithIdentifier:@"WatchLedgerSession"];
+    if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"WatchLedgerSession"];
+    NSDictionary *session=self.rows[indexPath.row];
+    UIListContentConfiguration *c=[UIListContentConfiguration subtitleCellConfiguration];
+    c.text=[self.stamp stringFromDate:WLHistoryDate(session)];
+    long long wall=WLHistoryWall(session);
+    c.secondaryText=[NSString stringWithFormat:@"%@ · %@",wall?WLHistoryTime(wall):@"開いただけ",WLHistorySurface(session)];
+    c.textProperties.numberOfLines=2; c.secondaryTextProperties.numberOfLines=2;
+    cell.contentConfiguration=c;
+    cell.accessoryType=[self.selectedID isEqual:session[@"id"]]?UITableViewCellAccessoryCheckmark:UITableViewCellAccessoryNone;
+    return cell;
+}
+- (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [table deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.choose) self.choose(self.rows[indexPath.row]);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+@end
+
 @interface WLHistoryController : UITableViewController <UISearchResultsUpdating>
 @property(nonatomic,copy) NSArray<NSArray<NSDictionary *> *> *days;
 @property(nonatomic,copy) NSArray<NSString *> *dayTitles;
@@ -234,6 +273,7 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
 @end
 @interface WLHistoryController ()
 - (void)loadCloud:(NSString *)auth cursor:(NSDictionary *)cursor run:(NSUInteger)run page:(NSUInteger)page;
+- (void)renderDetail:(UIViewController *)detail row:(NSDictionary *)row sessions:(NSArray<NSDictionary *> *)videoRows cumulative:(BOOL)cumulative;
 @end
 @implementation WLHistoryController
 - (void)viewDidLoad {
@@ -383,7 +423,18 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)path {
     NSDictionary *row=self.days[path.section][path.row];
     [t deselectRowAtIndexPath:path animated:YES];
-    UIViewController *detail=[UIViewController new]; detail.title=self.filter.selectedSegmentIndex==3?@"動画の視聴ログ":@"視聴の詳細";
+    NSMutableArray<NSDictionary *> *videoRows=[NSMutableArray new];
+    for (NSDictionary *session in self.all) {
+        if ([session[@"video"] isEqual:row[@"video"]]) [videoRows addObject:session];
+    }
+    UIViewController *detail=[UIViewController new];
+    [self renderDetail:detail row:row sessions:[videoRows copy] cumulative:self.filter.selectedSegmentIndex==3];
+    [self.navigationController pushViewController:detail animated:YES];
+}
+- (void)renderDetail:(UIViewController *)detail row:(NSDictionary *)row sessions:(NSArray<NSDictionary *> *)videoRows cumulative:(BOOL)cumulative {
+    detail.title=@"動画の視聴ログ";
+    detail.view=[UIView new];
+    detail.view.accessibilityIdentifier=cumulative?@"WatchLedgerCumulative":@"WatchLedgerSingle";
     detail.view.backgroundColor=UIColor.systemBackgroundColor;
     UIScrollView *scroll=[UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints=NO;
     [detail.view addSubview:scroll];
@@ -411,25 +462,64 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
         __weak UIImageView *weakCover=cover;
         WLThumbLoad(row[@"video"],^(UIImage *image){ weakCover.image=image; weakCover.hidden=NO; });
     }
-    line(WLHistoryTitle(row),UIFontTextStyleTitle2,UIColor.labelColor);
-    NSString *channel=WLHistoryChannel(row);
+    NSString *videoTitle=WLMetadataText(row[@"title"]), *channel=WLHistoryChannel(row);
+    for (NSDictionary *session in videoRows) {
+        if (!videoTitle.length) videoTitle=WLMetadataText(session[@"title"]);
+        if (!channel.length) channel=WLHistoryChannel(session);
+        if (videoTitle.length && channel.length) break;
+    }
+    line(videoTitle.length?videoTitle:row[@"video"],UIFontTextStyleTitle2,UIColor.labelColor);
     if (channel.length) line(channel,UIFontTextStyleSubheadline,UIColor.secondaryLabelColor);
+    UISegmentedControl *mode=[[UISegmentedControl alloc] initWithItems:@[@"累計",@"1回ごと"]];
+    mode.selectedSegmentIndex=cumulative?0:1;
+    mode.accessibilityIdentifier=@"WatchLedgerDetailScope";
+    __weak WLHistoryController *weakOwner=self;
+    __weak UIViewController *weakDetail=detail;
+    __weak UISegmentedControl *weakMode=mode;
+    [mode addAction:[UIAction actionWithHandler:^(__unused UIAction *action){
+        WLHistoryController *owner=weakOwner; UIViewController *page=weakDetail;
+        UISegmentedControl *control=weakMode;
+        if (owner && page && control) [owner renderDetail:page row:row sessions:videoRows cumulative:control.selectedSegmentIndex==0];
+    }] forControlEvents:UIControlEventValueChanged];
+    [content addArrangedSubview:mode];
     long long total=0;
-    NSMutableArray *videoRows=[NSMutableArray new];
-    for (NSDictionary *r in self.all) if ([r[@"video"] isEqual:row[@"video"]]) { total+=WLHistoryWall(r); [videoRows addObject:r]; }
+    for (NSDictionary *session in videoRows) total+=WLHistoryWall(session);
     NSUInteger count=videoRows.count;
-    line([NSString stringWithFormat:@"累計 %@ · %luセッション",WLHistoryTime(total),(unsigned long)count],
-         UIFontTextStyleHeadline,UIColor.labelColor);
-    line([NSString stringWithFormat:@"%@ %@ · %@",[self.dayFormat stringFromDate:WLHistoryDate(row)],
-          [self.clockFormat stringFromDate:WLHistoryDate(row)],WLHistorySurface(row)],UIFontTextStyleSubheadline,UIColor.secondaryLabelColor);
     NSArray *events=WLHistoryWatch(row);
-    line(events.count?[NSString stringWithFormat:@"この回の実再生 %@",WLHistoryTime(WLHistoryWall(row))]:@"この回は開いただけ",
-         UIFontTextStyleHeadline,UIColor.labelColor);
-    BOOL byVideo=self.filter.selectedSegmentIndex==3;
-    if (events.count || (byVideo && total>0)) {
+    if (cumulative) {
+        line([NSString stringWithFormat:@"実再生 %@ · %luセッション",WLHistoryTime(total),(unsigned long)count],
+             UIFontTextStyleHeadline,UIColor.labelColor);
+        line(@"この画面に読み込まれた履歴の合計",UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
+    } else {
+        line([NSString stringWithFormat:@"%@ %@ · %@",[self.dayFormat stringFromDate:WLHistoryDate(row)],
+              [self.clockFormat stringFromDate:WLHistoryDate(row)],WLHistorySurface(row)],UIFontTextStyleSubheadline,UIColor.secondaryLabelColor);
+        line(events.count?[NSString stringWithFormat:@"この回の実再生 %@",WLHistoryTime(WLHistoryWall(row))]:@"この回は開いただけ",
+             UIFontTextStyleHeadline,UIColor.labelColor);
+    }
+    if (count>1) {
+        UIButtonConfiguration *cfg=[UIButtonConfiguration tintedButtonConfiguration];
+        cfg.title=@"視聴した回を選ぶ";
+        cfg.image=[UIImage systemImageNamed:@"clock"];
+        cfg.imagePadding=8;
+        UIButton *choose=[UIButton buttonWithConfiguration:cfg primaryAction:[UIAction actionWithHandler:^(__unused UIAction *action){
+            WLHistoryController *owner=weakOwner; UIViewController *page=weakDetail;
+            if (!owner || !page) return;
+            WLSessionPicker *picker=[[WLSessionPicker alloc] initWithStyle:UITableViewStylePlain];
+            picker.rows=videoRows;
+            picker.selectedID=row[@"id"];
+            picker.choose=^(NSDictionary *session){
+                WLHistoryController *target=weakOwner; UIViewController *current=weakDetail;
+                if (target && current) [target renderDetail:current row:session sessions:videoRows cumulative:NO];
+            };
+            [page.navigationController pushViewController:picker animated:YES];
+        }]];
+        choose.accessibilityIdentifier=@"WatchLedgerChooseSession";
+        [content addArrangedSubview:choose];
+    }
+    if (cumulative?total>0:events.count>0) {
         long long end=0;
         for (NSArray *e in events) end=MAX(end,[e[2] longLongValue]);
-        NSArray *graphRows=byVideo?videoRows:@[row];
+        NSArray *graphRows=cumulative?videoRows:@[row];
         NSMutableDictionary<NSNumber *,NSMutableArray *> *lanes=[NSMutableDictionary new];
         for (NSDictionary *session in graphRows) for (NSArray *e in WLHistoryWatch(session)) {
             end=MAX(end,[e[2] longLongValue]);
@@ -437,7 +527,7 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
             if (!lanes[key]) lanes[key]=[NSMutableArray new];
             [lanes[key] addObject:e];
         }
-        line(byVideo?@"動画内のどこを見たか（表示中の全セッション）":@"動画内のどこを見たか（この回）",
+        line(cumulative?@"動画内の位置・累計":@"動画内の位置・この回",
             UIFontTextStyleHeadline,UIColor.labelColor);
         NSArray *repeat=WLHistoryRepeats(graphRows);
         if (repeat.count) {
@@ -474,16 +564,16 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
                 WLHistoryTime([span[1] longLongValue]),WLHistoryTime([span[2] longLongValue]),span[3]],
                 UIFontTextStyleSubheadline,UIColor.labelColor);
         }
-        if (events.count) line(byVideo?@"最新回の再生区間":@"再生区間",UIFontTextStyleHeadline,UIColor.labelColor);
+        if (!cumulative && events.count) line(@"再生区間",UIFontTextStyleHeadline,UIColor.labelColor);
         NSUInteger n=0;
-        for (NSArray *e in events) {
+        for (NSArray *e in (cumulative?@[]:events)) {
             if (n++>=60) { line(@"残りの再生区間はこの画面では省略しています。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor); break; }
             line([NSString stringWithFormat:@"%@ 〜 %@　%g×",WLHistoryTime([e[1] longLongValue]),
                 WLHistoryTime([e[2] longLongValue]),[e[3] doubleValue]/1000.0],UIFontTextStyleSubheadline,UIColor.labelColor);
         }
     }
     NSUInteger seeks=0;
-    for (id raw in row[@"events"]) {
+    for (id raw in (cumulative?@[]:row[@"events"])) {
         if (![raw isKindOfClass:NSArray.class] || [raw count]!=5) continue;
         NSArray *e=raw;
         if (![e[0] isEqual:@"seek"] || ![e[1] isKindOfClass:NSNumber.class] || ![e[2] isKindOfClass:NSNumber.class]) continue;
@@ -492,17 +582,6 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
         line([NSString stringWithFormat:@"%@ → %@",WLHistoryTime([e[1] longLongValue]),WLHistoryTime([e[2] longLongValue])],
             UIFontTextStyleSubheadline,UIColor.labelColor);
     }
-    if (byVideo && videoRows.count>1) {
-        line(@"視聴した回",UIFontTextStyleHeadline,UIColor.labelColor);
-        NSUInteger limit=0;
-        for (NSDictionary *session in videoRows) {
-            if (limit++>=20) { line(@"直近20回を表示しています。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor); break; }
-            line([NSString stringWithFormat:@"%@ %@ · %@",
-                [self.dayFormat stringFromDate:WLHistoryDate(session)],[self.clockFormat stringFromDate:WLHistoryDate(session)],
-                WLHistoryTime(WLHistoryWall(session))],UIFontTextStyleSubheadline,UIColor.labelColor);
-        }
-    }
-    [self.navigationController pushViewController:detail animated:YES];
 }
 - (void)options {
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"視聴ログ" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
