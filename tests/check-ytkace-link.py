@@ -71,7 +71,7 @@ def main():
             "-dynamiclib", "-Wl,-install_name,@rpath/YTKACE.dylib", "-o", output,
             *objects, *libs, "-lz", "-licucore", *(x for fw in frameworks for x in ("-framework",fw)))
         symbols = run("xcrun", "nm", "-gU", output, capture_output=True).stdout
-        if not all(symbol in symbols for symbol in ("WLStart", "WLActivate", "WLConfigure")):
+        if not all(symbol in symbols for symbol in ("WLStart", "WLActivate", "WLConfigure", "WLShowHistory")):
             raise RuntimeError("Watch Ledger exports missing from YTKACE.dylib")
         if args.output:
             shutil.copyfile(output, args.output.resolve())

@@ -46,11 +46,11 @@ edits = {
         if (![candidate isKindOfClass:UIViewController.class]) return NO;
         UIViewController *presenter = (UIViewController *)candidate;
         if (presenter.viewIfLoaded.window == nil || presenter.presentedViewController != nil) return NO;
-        WLConfigure(presenter);
+        WLShowHistory(presenter);
         return YES;
     };
     return ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(
-        itemClass, plain, @"視聴ログの同期", @"PrivateWatchLedgerSettingsItem", nil, [select copy]);
+        itemClass, plain, @"視聴ログ", @"PrivateWatchLedgerSettingsItem", nil, [select copy]);
 }
 
 static id YTKACENativeSearchRow(id settingsController) {'''),
@@ -68,8 +68,8 @@ static id YTKACENativeSearchRow(id settingsController) {'''),
         ('    if (indexPath.row == 1) {\n        UITableViewCell *cell',
          '''    if (indexPath.row == 2) {
         UITableViewCell *cell = [self baseCellForTableView:tableView style:UITableViewCellStyleSubtitle];
-        cell.textLabel.text = @"視聴ログの同期";
-        cell.detailTextLabel.text = @"Private Watch Ledger";
+        cell.textLabel.text = @"視聴ログ";
+        cell.detailTextLabel.text = @"履歴と再生の詳細";
         cell.imageView.image = [UIImage systemImageNamed:@"clock.arrow.circlepath"];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -80,7 +80,7 @@ static id YTKACENativeSearchRow(id settingsController) {'''),
         ('''    if (indexPath.section >= (NSInteger)menu.count) {
         if (indexPath.row != 0) return;''',
          '''    if (indexPath.section >= (NSInteger)menu.count) {
-        if (indexPath.row == 2) { WLConfigure(self); return; }
+        if (indexPath.row == 2) { WLShowHistory(self); return; }
         if (indexPath.row != 0) return;''')],
 }
 output = {}
@@ -100,7 +100,7 @@ for name, replacements in edits.items():
 dest = root / "Tweak/PrivateWatchLedger"
 if dest.exists():
     parser.error(f"output already exists: {dest}")
-for name in ("WatchLedger.h", "WatchLedger.mm", "WatchMath.h", "RetentionPolicy.h"):
+for name in ("WatchLedger.h", "WatchLedger.mm", "WatchMath.h", "RetentionPolicy.h", "WatchHistory.inc"):
     output[dest / name] = (src / name).read_text()
 if args.apply:
     dest.mkdir()
