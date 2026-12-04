@@ -4,6 +4,8 @@ const MAX_ROWS = 1000;
 const MAX_TEXT = 1_000_000;
 const surfaceLabel = (surface) => surface === "shorts" ? "ショート画面" : surface === "regular" ? "通常プレイヤー" : "不明";
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const views = [["all","すべて"],["regular","通常動画"],["shorts","ショート"],["video","動画別"]];
 const fmt = new Intl.NumberFormat("ja-JP", {maximumFractionDigits: 1});
 const clock = (ms) => new Date(ms + JST).toISOString().slice(0, 16).replace("T", " ");
 const duration = (ms) => ms < 60_000 ? fmt.format(ms / 1000) + "秒" :
@@ -145,45 +147,43 @@ export function dashboardOptions(url, now = Date.now()) {
     const range = url.searchParams.get("range") ?? "30";
     const video = url.searchParams.get("video") ?? "";
     const thumb = url.searchParams.get("thumbnail");
+    const session = url.searchParams.get("session") ?? "";
+    const view = url.searchParams.get("view") ?? "video";
+    const q = (url.searchParams.get("q") ?? "").trim();
     if (!["30","90","365","all"].includes(range) ||
         (video && (video.length !== 11 || !VIDEO_ID.test(video))) ||
-        (thumb !== null && (thumb !== "1" || !video))) return null;
+        (thumb !== null && thumb !== "1") || (session && (!video || !SESSION_ID.test(session) || session.length !== 36)) ||
+        !views.some(([key])=>view===key) || q.length>120) return null;
     const since = range === "all" ? 0 : Math.floor((now + JST) / DAY) * DAY - JST - (Number(range)-1)*DAY;
-    return {range, video, since, thumbnail: thumb === "1"};
+    return {range, video, since, thumbnail: thumb === "1", session, view, q};
 }
 const esc = e;
 const empty = '<p class="quiet">この期間の記録はありません。</p>';
 const css = `
-:root{color-scheme:dark;background:#0e121b;color:#eff4fd;font:16px system-ui,sans-serif;--ink:#95a6bc;--accent:#7ce7c3}
-*{box-sizing:border-box}body{margin:0}main{max-width:69rem;margin:auto;padding:clamp(1rem,4vw,2.7rem)}
-header{border-bottom:1px solid #344154;margin-bottom:1.5rem;padding-bottom:1.2rem}
-h1{font-size:clamp(1.65rem,5vw,2.65rem);margin:.35rem 0}h2{font-size:1.27rem;margin:.15rem 0 .8rem}
-p{line-height:1.65}.tag{color:var(--accent);font-size:.82rem;font-weight:700;letter-spacing:.12em}
-.quiet,th{color:var(--ink)}a{color:#9ee8f8;text-underline-offset:.22em;overflow-wrap:anywhere}
-.video-channel{display:block;color:var(--ink);font-size:.82rem;margin-top:.2rem;overflow-wrap:anywhere}
-.thumb{display:block;width:min(100%,30rem);height:auto;border-radius:.6rem}
-.video-heading{overflow-wrap:anywhere}
-form{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin-top:1rem}
-button,select{font:inherit;color:inherit;background:#26354a;padding:.42rem .65rem;border:1px solid #60748e;border-radius:.4rem}
-button{cursor:pointer}button:hover{background:#39516a}:focus-visible{outline:2px solid #7ce7c3;outline-offset:2px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5rem,1fr));gap:.7rem;margin-bottom:1rem}
-.card,section{background:#161e2b;border:1px solid #2d394a;border-radius:.85rem;padding:1rem}
-section{margin:.8rem 0}.card span{display:block;color:var(--ink);margin-bottom:.4rem}.card strong{font-size:1.42rem}
-.warning{border:1px solid #ba9851;background:#302913;padding:.75rem;border-radius:.5rem}
-.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums}
-td,th{padding:.58rem .5rem;border-bottom:1px solid #2d394a}td:not(:first-child),th:not(:first-child){text-align:right}
+:root{color-scheme:light dark;--paper:#fff;--fg:#0f0f0f;--ink:#606060;--line:#e7e7e7;--fill:#f2f2f2;--selected:#171717;--selected-text:#fff;--focus:#1267bc;--accent:#1267bc;--track:#e9e9eb;--warning:#fff4d4;background:var(--paper);color:var(--fg);font:16px system-ui,-apple-system,BlinkMacSystemFont,sans-serif}
+@media(prefers-color-scheme:dark){:root{--paper:#0f0f0f;--fg:#f5f5f5;--ink:#b4b4b4;--line:#343434;--fill:#252525;--selected:#f0f0f0;--selected-text:#141414;--focus:#7eb9ff;--accent:#7eb9ff;--track:#333338;--warning:#37290a}}
+*{box-sizing:border-box}body{margin:0}main{max-width:48rem;margin:auto;padding:0 clamp(.9rem,3.2vw,1.6rem) max(1.5rem,env(safe-area-inset-bottom,0px))}
+header{padding:1rem 0 .8rem}h1,h2,h3,p{margin:0}h1{font-size:1.42rem;line-height:1.3}h2{font-size:1.05rem;line-height:1.35}h3{font-size:.98rem;margin-top:.8rem}
+p{line-height:1.5}.quiet,th{color:var(--ink)}a{color:inherit}button,select,input{font:inherit;color:inherit}
+button,.button,select{min-height:2.55rem;border:0;border-radius:.55rem;background:var(--fill);padding:.44rem .75rem}button,summary{cursor:pointer}input[type=search]{width:100%;min-width:0;min-height:2.65rem;border:0;border-radius:.65rem;background:var(--fill);padding:.5rem .75rem}
+a:focus-visible,button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+section{margin:1.28rem 0}section h2{margin-bottom:.52rem}section p{margin:.35rem 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:.5rem;margin:.7rem 0}.card{background:var(--fill);border-radius:.55rem;padding:.65rem}.card span{display:block;color:var(--ink);font-size:.79rem}.card strong{font-size:1.17rem;overflow-wrap:anywhere}
+.warning{background:var(--warning);padding:.65rem;border-radius:.5rem;margin:.4rem 0}
+.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:.55rem .4rem;border-bottom:1px solid var(--line);vertical-align:top}td:not(:first-child),th:not(:first-child){text-align:right}
 meter{width:100%;min-width:2rem;height:1rem;accent-color:var(--accent)}
-footer{color:var(--ink);font-size:.9rem;margin-top:1.5rem}`;
+footer{color:var(--ink);font-size:.82rem;margin:1.5rem 0 0}
+`;
 const timelineCss = `
-.timeline{margin:0}.timeline-list{display:grid;gap:.55rem;margin:.95rem 0}
-.timeline-row,.timeline-axis{display:grid;grid-template-columns:4.1rem minmax(0,1fr);gap:.6rem;align-items:center}
-.timeline-label{font-size:.85rem;font-weight:650;line-height:1.15}
-.timeline-row svg{width:100%;height:1.15rem;display:block;background:#273447;border:1px solid #566780;border-radius:.25rem}
-.timeline-axis-scale{display:flex;justify-content:space-between;color:var(--ink);font-size:.75rem;font-variant-numeric:tabular-nums}
-.timeline-axis-title{text-align:right;font-size:.78rem;color:var(--ink);margin:.35rem 0 .9rem}
-.timeline details{border-top:1px solid #344154;padding-top:.85rem}
-.timeline summary{cursor:pointer;font-weight:650}.timeline .quiet{font-size:.88rem}
-.timeline .scroll{margin-top:.5rem}`;
+.timeline{margin:0}.timeline-list{display:grid;gap:.68rem;margin:.85rem 0 .45rem}
+.timeline-row,.timeline-axis{display:grid;grid-template-columns:4.25rem minmax(0,1fr);gap:.5rem;align-items:center}.timeline-label{font-size:.87rem;font-weight:650}
+.timeline-row svg{width:100%;height:.83rem;display:block;background:var(--track);border-radius:999px}
+.timeline-axis-scale{display:flex;justify-content:space-between;gap:.3rem;color:var(--ink);font-size:.74rem;font-variant-numeric:tabular-nums}
+.timeline-axis-title{text-align:right;font-size:.76rem;color:var(--ink);margin:.28rem 0 .65rem}.timeline .quiet{font-size:.84rem}
+.timeline details{border-top:1px solid var(--line);padding-top:.75rem}.timeline summary{font-weight:650}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem .8rem;margin-left:4.75rem;color:var(--ink);font-size:.8rem}
+.legend span::before{content:"";display:inline-block;width:.68rem;height:.68rem;border-radius:.18rem;background:var(--swatch);margin-right:.26rem}
+`;
 const section = (title, body, note = "", id = "") => `<section${id ? ` id="${id}"` : ""}><h2>${e(title)}</h2>${note ? `<p class="quiet">${e(note)}</p>` : ""}${body}</section>`;
 const table = (labels, rows) => rows.length ?
     `<div class="scroll"><table><thead><tr>${labels.map(x => `<th scope="col">${e(x)}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : empty;
@@ -193,20 +193,6 @@ const channelLabel = (metadata,v) => metadata.get(v)?.channel?.text || "";
 const videoLink = (range, v, metadata, channel = false) =>
     `<a href="/?range=${esc(range)}&amp;video=${esc(encodeURIComponent(v))}">${e(videoLabel(metadata,v))}</a>` +
     (channel && channelLabel(metadata,v) ? `<small class="video-channel">${e(channelLabel(metadata,v))}</small>` : "");
-function thumbnailSection(range, video, visible) {
-    if (video.length !== 11 || !VIDEO_ID.test(video)) return "";
-    if (visible) {
-        const url = `/api/v1/thumbnail?video=${video}`;
-        return section("サムネイル", `<img class="thumb" src="${url}" alt="YouTubeサムネイル" referrerpolicy="no-referrer" width="480" height="360">
-        <p><a href="/?range=${esc(range)}&amp;video=${esc(video)}">サムネイルを隠す</a></p>`);
-    }
-    return section("サムネイル", `<form action="/" method="get">
-        <input type="hidden" name="range" value="${esc(range)}">
-        <input type="hidden" name="video" value="${esc(video)}">
-        <button name="thumbnail" value="1">YouTubeのサムネイルを表示</button></form>`,
-        "表示ボタンを押した場合のみ、サーバーが動画IDをYouTubeに送って画像を取得します。");
-}
-
 // Media positions are kept exact in the tables, even on long recordings.
 function mediaTime(ms) {
     const mins = Math.floor(ms / 60_000), secs = Math.floor(ms / 1000) % 60;
@@ -231,6 +217,8 @@ function timelineRow(label, spans, end, colour) {
     const bars = c.spans.map(([a,b]) => `M${x(a)} 0H${x(b)}V12H${x(a)}Z`).join("");
     return `<div class="timeline-row"><span class="timeline-label">${e(label)}</span><svg aria-hidden="true" viewBox="0 0 1000 12" preserveAspectRatio="none"><path fill="${colour}" d="${bars}"/></svg></div>`;
 }
+const repeatColours = ["#008689","#1967d2","#8860c7"];
+const speedColour = rate => rate>=2000?"#d63b4b":rate>1000?"#d76d2e":rate<1000?"#527abf":"#797d85";
 function renderTimeline({viewed,heat,speedSpans,speeds}) {
     const end = viewed.at(-1)?.[1];
     if (!end) return section("動画内の再生タイムライン",empty,"","timeline");
@@ -239,10 +227,11 @@ function renderTimeline({viewed,heat,speedSpans,speeds}) {
         ? [...new Set([...(rates.includes(2000) ? [2000] : []),
             ...rates.sort((a,b) => speeds.get(b)-speeds.get(a)).slice(0,9)])].sort((a,b) => a-b)
         : rates.sort((a,b) => a-b);
-    const repeatedSpans = mergedSpans(heat.map(([a,b]) => [a,b]));
-    const lanes = [["再生あり",viewed,"#65b7fc"],["2回以上",repeatedSpans,"#ffc97d"],
-        ...shownRates.map(rate => [rateName(rate),speedSpans.get(rate),rate === 2000 ? "#d5a9ff" : "#7ce7c3"])];
-    const approximate = lanes.some(([,spans]) => spans.length > 180);
+    const repeatSpans = repeatColours.map((_,i)=>mergedSpans(heat.filter(x=>Math.min(x[2]-2,2)===i).map(([a,b])=>[a,b])));
+    const approximate = repeatSpans.some(x=>x.length>180) || shownRates.some(rate=>speedSpans.get(rate).length>180);
+    const x = n => (Math.min(end,n)/end*1000).toFixed(5);
+    const repeatRow = !heat.length ? "" : `<div class="timeline-row"><span class="timeline-label">見直し</span><svg aria-hidden="true" viewBox="0 0 1000 12" preserveAspectRatio="none">${repeatSpans.map((spans,i)=>`<path fill="${repeatColours[i]}" d="${chartSpans(spans,end).spans.map(([a,b])=>`M${x(a)} 0H${x(b)}V12H${x(a)}Z`).join("")}"/>`).join("")}</svg></div>
+        <div class="legend">${["2回","3回","4回以上"].map((n,i)=>`<span style="--swatch:${repeatColours[i]}">${n}</span>`).join("")}</div>`;
     const exactRates = shownRates.slice().sort((a,b) => Number(b===2000)-Number(a===2000) || a-b);
     const details = exactRates.map(rate => {
         const spans = speedSpans.get(rate);
@@ -251,7 +240,7 @@ function renderTimeline({viewed,heat,speedSpans,speeds}) {
     }).join("");
     return section("動画内の再生タイムライン",
         `<figure class="timeline"><figcaption class="quiet">横軸は動画内の位置。右端は記録上もっとも先まで再生した位置で、動画の終了とは限りません。同じ位置を異なる速度で見た場合は、両方の行に色が付きます。</figcaption>
-        <div class="timeline-list">${lanes.map(([label,spans,colour]) => timelineRow(label,spans,end,colour)).join("")}</div>
+        <div class="timeline-list">${repeatRow}${shownRates.map(rate=>timelineRow(rateName(rate),speedSpans.get(rate),end,speedColour(rate))).join("")}</div>
         <div class="timeline-axis" aria-hidden="true"><span></span><div class="timeline-axis-scale"><span>0:00</span><span>${mediaTime(Math.round(end/2))}</span><span>${mediaTime(end)}</span></div></div>
         <p class="timeline-axis-title">動画内の位置（分:秒）</p>
         ${approximate ? '<p class="quiet">細かい区間が多い行は、色をまとめて表示しています。</p>' : ""}
@@ -260,84 +249,114 @@ function renderTimeline({viewed,heat,speedSpans,speeds}) {
 }
 
 const appStyles = `
-:root{color-scheme:dark;--ink:#acb9cb;--accent:#8cf1d0}
-html{scroll-padding-top:1rem;scroll-padding-bottom:7rem}
-body{background:radial-gradient(ellipse at 45% 0,#1b293a,transparent 36rem),#0d121b;min-height:100vh}
-main{max-width:62rem}
-.app-header{position:relative;border:0;padding:0;margin:0 0 1rem}
-.app-brand{display:flex;align-items:center;justify-content:space-between;gap:1rem;color:var(--ink);font-size:.82rem;letter-spacing:.14em;font-weight:750}
-.app-brand form{margin:0}.app-brand button{background:transparent;border:1px solid #39495d;border-radius:999px;font-size:.76rem;padding:.35rem .65rem;letter-spacing:0}
-.brand-mark{display:inline-grid;place-items:center;width:1.64rem;height:1.64rem;background:#19483f;border-radius:.5rem;color:#a0f8df;margin-right:.35rem}
-.app-header h1{margin:.85rem 0 .25rem}.app-header p{margin:.35rem 0}.app-header .filter{margin-top:.9rem}
-.app-header .filter select,.app-header .filter button{font-size:.875rem}.app-header .filter label{color:var(--ink);font-size:.8rem}
-.app-hero{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);gap:.65rem;margin:1rem 0}
-.app-hero .card{padding:.8rem;min-width:0}.app-hero .card:first-child{background:linear-gradient(145deg,#193f3a,#17302f);border-color:#35665b}
-.app-hero .card span{font-size:.8rem;line-height:1.4}.app-hero .card strong{font-size:clamp(1rem,4.8vw,1.6rem);overflow-wrap:anywhere}
-.card,section{box-shadow:0 .35rem 1rem #060a1030}
-.app-videos{display:grid;gap:.45rem;margin:0;padding:0;list-style:none}.app-videos a{display:grid;grid-template-columns:2.25rem minmax(0,1fr) auto 1rem;align-items:center;gap:.65rem;min-height:3.6rem;background:#101a27;border:1px solid #26364a;border-radius:.7rem;padding:.45rem .55rem;text-decoration:none;color:#eef5ff}
-.app-videos a:hover,.app-videos a:focus-visible{background:#21334b}.app-videos .icon{display:grid;place-items:center;width:2.25rem;height:2.25rem;border-radius:.55rem;color:#9af2d6;background:#1c413b}
-.app-videos .name{font-size:.94rem;font-weight:650;overflow-wrap:anywhere}.app-videos .time{font-weight:700;text-align:right;font-size:.9rem;color:#e0faed}.app-videos small{display:block;color:var(--ink);font-size:.75rem;font-weight:400;margin-top:.14rem;text-align:inherit}.app-videos b:last-child{color:var(--ink)}
-.app-nav{display:flex;gap:.35rem;padding:.45rem;background:#111b29;border:1px solid #35445a;border-radius:.8rem;margin:0 0 .8rem}
-.app-nav a{flex:1;min-width:0;display:flex;justify-content:center;align-items:center;gap:.35rem;color:#d8e5f6;text-decoration:none;padding:.55rem .1rem;font-size:.87rem;border-radius:.55rem;text-align:center}
-.app-nav a:is(:hover,:focus-visible){background:#255046;color:#b5ffe5}.app-nav a span{font-size:1.05rem;line-height:1;color:var(--accent)}
-.app-back{display:inline-block;margin-top:.75rem;font-size:.86rem}.app-note{margin:.5rem 0 0}
-@media(max-width:580px){
- main{padding-bottom:calc(5.5rem + env(safe-area-inset-bottom,0px))}
- .app-nav{position:fixed;left:0;right:0;bottom:0;z-index:4;margin:0;border-width:1px 0 0;border-radius:0;padding:.35rem max(.55rem,env(safe-area-inset-right,0px)) calc(.35rem + env(safe-area-inset-bottom,0px)) max(.55rem,env(safe-area-inset-left,0px));background:#111a27}
- .app-nav a{flex-direction:column;min-height:2.75rem;padding:.35rem .1rem;font-size:.72rem;line-height:1.2}
- .app-hero .card{padding:.62rem .52rem}.app-hero .card span{font-size:.72rem}
- .app-videos a{gap:.46rem;padding:.4rem .48rem;grid-template-columns:1.9rem minmax(0,1fr) auto .66rem}.app-videos .icon{width:1.9rem;height:1.9rem}
-}
+.top{display:grid;grid-template-columns:1fr minmax(0,2fr) 1fr;align-items:center;gap:.4rem;min-height:3rem}
+.top h1{text-align:center;font-size:1.18rem;white-space:nowrap}.top .back{justify-self:start}.top form{justify-self:end}
+.top button,.top .back{font-size:.78rem;min-height:2.35rem;text-decoration:none;display:inline-flex;align-items:center}
+.search{display:flex;align-items:stretch;gap:.45rem;margin:.55rem 0 .7rem}
+.chips{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center;margin:.55rem 0 .75rem}.chips a{display:inline-flex;align-items:center;min-height:2.35rem;padding:.27rem .72rem;border-radius:.54rem;background:var(--fill);font-size:.86rem;font-weight:650;text-decoration:none;white-space:nowrap}
+.chips a[aria-current]{background:var(--selected);color:var(--selected-text)}
+.manage{font-size:.83rem;color:var(--ink);margin-top:.55rem}.manage summary{width:max-content;max-width:100%;min-height:2.2rem;padding:.42rem 0}
+.manage form,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem;margin:.35rem 0 .55rem}.manage button,.manage select,.actions button{font-size:.84rem}
+.description{margin:.55rem 0}.description span{font-size:.85rem}.title{font-size:clamp(1.25rem,5vw,1.8rem);line-height:1.32;overflow-wrap:anywhere}.title+small{display:block;color:var(--ink);margin-top:.18rem;overflow-wrap:anywhere}
+.app-videos{margin:0;padding:0;list-style:none}.app-videos li+li{border-top:1px solid var(--line)}.app-videos a{min-height:3.8rem;display:grid;grid-template-columns:min(25vw,6.75rem) minmax(0,1fr) .75rem;align-items:center;gap:.72rem;padding:.52rem 0;text-decoration:none}
+.app-videos a:is(:hover,:focus-visible){background:var(--fill)}.app-videos .name{font-weight:650;overflow-wrap:anywhere;line-height:1.3}
+.app-videos small{display:block;font-size:.77rem;color:var(--ink);font-weight:400;line-height:1.48;margin-top:.15rem}
+.app-videos img,.art{width:100%;aspect-ratio:16/9;border-radius:.43rem}.app-videos img,.cover{object-fit:cover;display:block;background:var(--fill)}.art{background:var(--fill);color:var(--ink);display:grid;place-items:center;font-size:.9rem}
+.cover{max-width:100%;width:min(100%,28rem);aspect-ratio:16/9;border-radius:.6rem;margin:0 0 .65rem}
+.detail-figure{margin:.65rem 0}.scope.chips{margin-bottom:.9rem}.day-heading{color:var(--ink);font-size:.88rem;margin:1.05rem 0 .25rem}
+.activity{border-top:1px solid var(--line);padding-top:.6rem;margin-top:1.25rem}.activity>summary{font-size:.92rem;font-weight:650;padding:.35rem 0}
+@media(max-width:370px){.chips{gap:.3rem}.chips a{padding:.25rem .52rem;font-size:.8rem}.app-videos a{gap:.5rem}.top{grid-template-columns:auto 1fr auto}}
 `;
-function appNav(video, range) {
- const tabs = video ? [[`/?range=${esc(range)}`, "⌂", "概要"], ["#timeline","▤","再生区間"], ["#activity","◷","再生データ"]] :
-   [["#top","⌂","概要"],["#videos","▶","動画"],["#activity","▤","再生データ"]];
- return `<nav class="app-nav" aria-label="視聴ログのナビゲーション">${tabs.map(([href,icon,label])=>`<a href="${href}"><span aria-hidden="true">${icon}</span>${label}</a>`).join("")}</nav>`;
+const labels = {regular:"通常動画",shorts:"ショート"};
+const wallOf = s => s.events.reduce((sum,[kind,,,,wall])=>sum+(kind==="watch"?wall:0),0);
+function pathFor(opts, changes={}) {
+    const o={...opts,...changes};
+    const p=new URLSearchParams({range:o.range});
+    for (const k of ["video","session","view","q","thumbnail"]) {
+        const v=k==="thumbnail"?(o[k]?"1":""):o[k];
+        if (v && !(k==="view" && v==="video")) p.set(k,v);
+    }
+    return "/?"+p;
 }
-function appVideos(rows, range, metadata) {
- if(!rows.length) return empty;
- return `<ul class="app-videos">${rows.map(([id,stats])=>{
-   const channel=channelLabel(metadata,id);
-   return `<li><a href="/?range=${esc(range)}&amp;video=${esc(encodeURIComponent(id))}"><span class="icon" aria-hidden="true">▶</span><span class="name">${e(videoLabel(metadata,id))}${channel?`<small>${e(channel)}</small>`:""}</span><span class="time">${e(duration(stats.wall))}<small>再生 ${stats.watched}回${stats.opened?` · 0秒 ${stats.opened}回`:""}</small></span><b aria-hidden="true">›</b></a></li>`;
- }).join("")}</ul>`;
+const href = (o, change) => e(pathFor(o,change));
+const hidden = (n,v) => v ? `<input type="hidden" name="${n}" value="${e(v)}">` : "";
+function thumb(id, detail=false) {
+    return VIDEO_ID.test(id) && id.length===11 ?
+        `<img${detail?' class="cover"':''} src="/api/v1/thumbnail?video=${e(id)}" alt="" ${detail?'':'loading="lazy" '}decoding="async" referrerpolicy="no-referrer" width="320" height="180">` : "";
+}
+function appRow(opts, metadata, id, desc, session="") {
+    const channel=channelLabel(metadata,id);
+    return `<li><a href="${href(opts,{video:id,session})}">${(opts.thumbnail&&thumb(id))||'<span class="art" aria-hidden="true">▶</span>'}<span class="name">${e(videoLabel(metadata,id))}${channel?`<small>${e(channel)}</small>`:""}<small>${e(desc)}</small></span><span aria-hidden="true">›</span></a></li>`;
+}
+function appVideos(options, sessions, stats) {
+    const {metadata,videos}=stats;
+    const needle=options.q.normalize("NFKC").toLocaleLowerCase("ja");
+    const ordered=[...sessions].sort((a,b)=>b.started-a.started||String(b.id).localeCompare(String(a.id)));
+    const matches=id=>!needle||[videoLabel(metadata,id),channelLabel(metadata,id),id].some(v=>v.normalize("NFKC").toLocaleLowerCase("ja").includes(needle));
+    const found=ordered.filter(s=>matches(s.video)&&(!labels[options.view]||s.surface===options.view));
+    if(!found.length) return `<p class="quiet">${needle?"一致する履歴がありません。":"この期間の記録はありません。"}</p>`;
+    if(options.view==="video"){
+        const ids=[...new Set(found.map(s=>s.video))];
+        return `<h2 class="day-heading">動画ごとの履歴</h2><ul class="app-videos">${ids.slice(0,150).map(id=>{
+            const st=videos.get(id);return appRow(options,metadata,id,`${duration(st.wall)} · ${st.watched+st.opened}回の記録`);
+        }).join("")}</ul>${ids.length>150?'<p class="quiet">最近の150動画まで表示。検索で絞り込めます。</p>':""}`;
+    }
+    let last="", body="";
+    for(const s of found.slice(0,150)){
+        const [day,time]=clock(s.started).split(" ");
+        if(day!==last){if(last)body+="</ul>";body+=`<h2 class="day-heading">${e(day)}</h2><ul class="app-videos">`;last=day;}
+        const wall=wallOf(s);
+        body+=appRow(options,metadata,s.video,`${time} · ${wall?duration(wall):"開いただけ"} · ${labels[s.surface]||"再生画面不明"}`,s.id);
+    }
+    return body+"</ul>"+(found.length>150?'<p class="quiet">最近の150回まで表示。検索で絞り込めます。</p>':"");
+}
+function settings(opts){
+    return `<details class="manage"><summary>表示設定</summary>
+    <form action="/" method="get">${hidden("video",opts.video)}${hidden("view",opts.view)}${hidden("q",opts.q)}${hidden("thumbnail",opts.thumbnail?"1":"")}
+    <label for="range">集計期間</label><select id="range" name="range">${["30","90","365","all"].map(n=>`<option value="${n}"${n===opts.range?" selected":""}>${n==="all"?"全期間":"直近"+n+"日"}</option>`).join("")}</select><button>表示</button></form>
+    <form action="/" method="get">${hidden("range",opts.range)}${hidden("video",opts.video)}${hidden("session",opts.session)}${hidden("view",opts.view)}${hidden("q",opts.q)}
+    ${opts.thumbnail?'<a class="button" href="'+href(opts,{thumbnail:false})+'">サムネイルを隠す</a>':'<button name="thumbnail" value="1">YouTubeのサムネイルを表示</button>'}</form></details>`;
 }
 export function renderDashboard(options, result) {
-    const {range, video, since, thumbnail} = options;
-    const {sessions, partial} = result;
-    const stats = summarizeDashboard(sessions, !!video);
-    const {totals, videos, speeds, days, edges, heat, unique, repeated, repeats, metadata} = stats;
-    const dayRows = [...days].sort(([a],[b]) => b.localeCompare(a)).slice(0,31);
-    const dayMax = Math.max(1,...dayRows.map(x=>x[1]));
-    const rows = [...videos].sort((a,b)=>b[1].wall-a[1].wall).slice(0,100);
-    const v = videos.get(video) || {span:0};
-    const safeRange = esc(range), safeVideo = esc(video);
-    const overview = section("視聴した動画", appVideos(rows,range,metadata),
-        "実再生時間の長い順に最大100件。動画を選ぶと区間と視聴日時を見られます。","videos") +
-        section("次に見た動画（推定）", table(["A → B","回数","Aの対象数に占める割合"],
-        edges.slice(0,30).map(x=>[videoLink(range,x.from,metadata)+" → "+videoLink(range,x.to,metadata),x.count,`${fmt.format(100*x.count/x.n)}%（${x.count}/${x.n}）`])),
-        "開始時刻が30分以内で続いた実再生から推定。0秒・同時開始・明らかに重複するものは対象外。端末、自動再生、実際の終了時刻は不明です。");
-    const detail = renderTimeline(stats) + thumbnailSection(range,video,thumbnail) +
-        `<div class="grid">${card("動画内で進んだ尺",duration(v.span))}${card("重複なしの視聴範囲",duration(unique))}${card("2回以上見た範囲",duration(repeated))}</div>` +
-        section("繰り返し見た区間", table(["動画内の範囲","再生回数"],
-        heat.slice(0,150).map(([a,b,n])=>[`${mediaTime(a)} → ${mediaTime(b)}`,n])), "別の視聴セッションまたは巻き戻し後に再び再生した範囲を表示。速度変更や小さな記録の重なりだけでは再視聴に数えません。位置順に最大150件。") +
-        section("視聴セッション（日本時間）", table(["開始","再生画面","実再生","動画内の尺","シーク推定"],
-        repeats.map(x=>[clock(x.started),surfaceLabel(x.surface),duration(x.wall),duration(x.span),x.jumps])), "直近100件まで。「不明」は旧ログまたは再生画面を確認できなかった記録。0秒は記録された再生区間がないセッション。");
-    const speedsSorted = [...speeds].sort(([a],[b])=>a-b);
-    return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101822"><title>視聴ログ</title><style>${css}${timelineCss}
-${appStyles}</style></head><body><main id="top">
-    <header class="app-header"><div class="app-brand"><div><span class="brand-mark" aria-hidden="true">▶</span> WATCH LEDGER</div><form action="/logout" method="post"><button>ログアウト</button></form></div>
-    ${video ? `<a class="app-back" href="/?range=${safeRange}">‹ 全体に戻る</a>` : ""}
-    <h1 class="video-heading">${video ? e(videoLabel(metadata,video)) : "視聴ログの統計"}</h1>
-    ${video ? `<p class="quiet video-heading">${channelLabel(metadata,video) ? e(channelLabel(metadata,video))+" · " : ""}動画ID: ${safeVideo}</p>` : ""}
-    <p class="quiet">${range === "all" ? "全期間" : clock(since).slice(0,10) + " 以降（日本時間）"} · ${sessions.length}セッション</p>
-    <form class="filter" action="/" method="get">${video ? `<input type="hidden" name="video" value="${safeVideo}">` : ""}${thumbnail ? `<input type="hidden" name="thumbnail" value="1">`:""}<label for="range">集計期間</label><select id="range" name="range">${["30","90","365","all"].map(n=>`<option value="${n}"${n===range?" selected":""}>${n==="all"?"全期間":"直近"+n+"日"}</option>`).join("")}</select><button>表示</button>
-    </form></header>
-    ${appNav(video, range)}
-    ${partial ? '<p class="warning" role="status">表示上限に達したため最新の一部だけを集計しています。期間を絞るか、PCでフルバックアップを集計してください。</p>' : ""}
-    <div class="app-hero">${card("実再生時間",duration(totals.wall))}${card("実再生したセッション",totals.watched)}${card("再生区間なし（0秒）",totals.opened)}</div>
-    ${video ? detail : overview}
-    ${section("倍速別",table(["再生速度","実再生時間"],speedsSorted.map(([speed,ms])=>[fmt.format(speed/1000)+"×",duration(ms)])),"","activity")}
-    ${section("日別の実再生時間",table(["セッション開始日","実再生時間","比較"],dayRows.map(([day,ms])=>[day,duration(ms),`<meter aria-label="${day}" max="${dayMax}" value="${ms}"></meter>`])), "直近31記録日。日をまたいでもセッション開始日に割り当てます。")}
-    <footer>動画の注視時間ではありません。再生位置の飛びや連続視聴は推定を含みます。視聴ログは外部サービスに送信しません。サムネイルは表示を選んだときだけYouTubeから読み込みます。</footer>
-    </main></body></html>`;
+    const {range,video,since,thumbnail,session,view,q}=options;
+    const {sessions,partial}=result;
+    const all=summarizeDashboard(sessions,!!video);
+    const selected=video&&session ? sessions.find(x=>x.video===video&&x.id===session):null;
+    const showing=selected?summarizeDashboard([selected],true):all;
+    const {totals,speeds,days,heat,unique,repeated}=showing;
+    const dayRows=[...days].sort(([a],[b])=>b.localeCompare(a)).slice(0,31);
+    const dayMax=Math.max(1,...dayRows.map(x=>x[1]));
+    const header=`<header id="top"><div class="top">${video?`<a class="back button" href="${href(options,{video:"",session:""})}">‹ 全体に戻る</a>`:"<span></span>"}<h1>${video?"動画の視聴ログ":"視聴ログ"}</h1><form action="/logout" method="post"><button>ログアウト</button></form></div>
+    ${video?"":`<form class="search" role="search" action="/" method="get">${hidden("range",range)}${hidden("view",view)}${hidden("thumbnail",thumbnail?"1":"")}<input type="search" name="q" maxlength="120" value="${e(q)}" aria-label="視聴ログを検索" placeholder="視聴ログを検索"><button>検索</button></form>
+        <nav class="chips" aria-label="動画の表示方法">${views.map(([key,label])=>`<a href="${href(options,{view:key})}"${view===key?' aria-current="page"':''}>${label}</a>`).join("")}</nav>`}
+    ${settings(options)}</header>`;
+    const summaries=`<details class="activity" id="activity"><summary>詳しい統計</summary>
+    <div class="grid">${card("実再生時間",duration(totals.wall))}${card("実再生したセッション",totals.watched)}${card("再生区間なし（0秒）",totals.opened)}</div>
+    ${section("倍速別",table(["再生速度","実再生時間"],[...speeds].sort(([a],[b])=>a-b).map(([k,v])=>[fmt.format(k/1000)+"×",duration(v)])))}
+    ${section("日別の実再生時間",table(["日付（日本時間）","実再生時間","比較"],dayRows.map(([day,ms])=>[day,duration(ms),`<meter aria-label="${day}" max="${dayMax}" value="${ms}"></meter>`])))}`;
+    const overview=`<section id="videos" aria-label="視聴した動画">${appVideos(options,sessions,all)}</section>
+    ${summaries}${section("次に見た動画（推定）",table(["A → B","回数","Aの対象数に占める割合"],
+        all.edges.slice(0,30).map(x=>[videoLink(range,x.from,all.metadata)+" → "+videoLink(range,x.to,all.metadata),x.count,`${fmt.format(100*x.count/x.n)}%（${x.count}/${x.n}）`])),
+        "開始時刻が30分以内で続いた実再生から推定。0秒・同時開始・明らかに重複するものは対象外。端末、自動再生、実際の終了時刻は不明です。")}</details>`;
+    let detail="";
+    if(video){
+        const ordered=[...sessions].sort((a,b)=>b.started-a.started||String(b.id).localeCompare(String(a.id)));
+        const latest=ordered[0];
+        const active=selected||latest;
+        const channel=channelLabel(all.metadata,video);
+        const sessionForm=ordered.length?`<form class="actions" method="get" action="/">${hidden("range",range)}${hidden("video",video)}${hidden("thumbnail",thumbnail?"1":"")}${hidden("view",view)}${hidden("q",q)}
+            <label for="session">視聴した回</label><select name="session" id="session">${ordered.map(x=>`<option value="${e(x.id)}"${active?.id===x.id?" selected":""}>${clock(x.started)} · ${duration(wallOf(x))} · ${surfaceLabel(x.surface)}</option>`).join("")}</select><button>表示</button></form>`:"";
+        const seeks=selected?selected.events.filter(x=>x[0]==="seek"):[];
+        detail=`<article class="detail-figure">${thumbnail?thumb(video,true):""}<h1 class="title">${e(videoLabel(all.metadata,video))}</h1><small>${channel?e(channel)+" · ":""}動画ID: ${e(video)}</small>
+        <nav class="scope chips" aria-label="視聴の集計範囲"><a href="${href(options,{session:""})}"${selected?"":' aria-current="page"'}>累計</a>${active?`<a href="${href(options,{session:active.id})}"${selected?' aria-current="page"':""}>1回ごと</a>`:""}</nav>
+        ${session&&!selected?'<p class="warning" role="status">指定した視聴回は、この期間にはありません。累計を表示しています。</p>':""}
+        <p class="description"><strong>${selected?"この回の実再生":"実再生"} ${duration(totals.wall)}</strong> ${selected?`<span class="quiet">${clock(selected.started)} · ${surfaceLabel(selected.surface)}</span>`:`<span class="quiet"> · ${sessions.length}セッション</span>`}</p>
+        ${sessionForm}${renderTimeline(showing)}
+        ${heat.length?section("繰り返し見た区間",table(["動画内の範囲","再生回数"],heat.slice(0,150).map(([a,b,n])=>[`${mediaTime(a)} → ${mediaTime(b)}`,n])),"巻き戻しや別の視聴回で見直した範囲。速度を切り替えただけの重なりは数えません。"):""}
+        ${seeks.length?section("スキップ・巻き戻し",table(["移動前 → 移動後","種類"],seeks.slice(0,100).map(([,a,b])=>[`${mediaTime(a)} → ${mediaTime(b)}`,a>b?"巻き戻し":"スキップ"]))):""}
+        ${summaries}<div class="grid">${card("重複なしの視聴範囲",duration(unique))}${card("2回以上見た範囲",duration(repeated))}</div></details></article>`;
+    }
+    return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>視聴ログ</title><style>${css}${timelineCss}${appStyles}</style></head><body><main>${header}
+    ${partial?'<p class="warning" role="status">表示上限に達したため、読み込めた最新の履歴だけを集計しています。</p>':""}
+    ${video?detail:overview}<footer>${range==="all"?"全期間":clock(since).slice(0,10)+" 以降（日本時間）"}。視聴ログは外部へ送信しません。サムネイルを表示する場合のみ、画像を取得するために動画IDをYouTubeに送ります。</footer></main></body></html>`;
 }

@@ -14,7 +14,7 @@ const { MockAgent }=load('undici');
  const token='t'.repeat(40), password='p'.repeat(40);
  const fetchMock=new MockAgent();
  fetchMock.disableNetConnect();
- const mf=new Miniflare({modules:true,scriptPath:resolve(here,'worker.mjs'),
+ const mf=new Miniflare({modules:true,scriptPath:process.env.LEDGER_WORKER_BUNDLE || resolve(here,'worker.mjs'),
    compatibilityDate:'2026-07-30', d1Databases:['DB'],fetchMock,
    bindings:{LEDGER_USER:'owner',LEDGER_TOKEN:token,LEDGER_PASSWORD:password}});
  try {
@@ -48,7 +48,9 @@ const { MockAgent }=load('undici');
   const ui=await mf.dispatchFetch('https://example.test/?range=all&video='+d.video,{
     headers:{Cookie}});
   assert.equal(ui.status,200); const html=await ui.text();
-  assert.match(html,/視聴セッション/); assert.match(html,/<td>ショート画面<\/td>/); assert.match(html,/日本語\/abc 😀/); assert.doesNotMatch(html,/<img /);
+  assert.match(html,/視聴した回/); assert.match(html,/ショート画面/); assert.match(html,/日本語\/abc 😀/); assert.doesNotMatch(html,/<img /);
+  const individual=await mf.dispatchFetch('https://example.test/?range=all&video='+d.video+'&session='+d.id,{headers:{Cookie}});
+  assert.equal(individual.status,200); assert.match(await individual.text(),/この回の実再生 5秒/);
   const bytes=Buffer.from([255,216,255,1,255,217]);
   fetchMock.get('https://i.ytimg.com').intercept({method:'GET',path:'/vi/'+d.video+'/hqdefault.jpg',
       headers:{Accept:'image/jpeg'},})
