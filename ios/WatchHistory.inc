@@ -270,6 +270,7 @@ static UIColor *WLHistoryRate(int rate) {
         [content addArrangedSubview:track];
         line([NSString stringWithFormat:@"0秒 〜 %@（記録がある位置まで）",WLHistoryTime(end)],UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
         line(@"青：等速未満　灰：1×　橙：1×超　赤：2×以上",UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
+        line(@"重なる区間の色は最後に再生した速度です。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
         NSUInteger n=0;
         for (NSArray *e in events) {
             if (n++>=60) { line(@"残りの再生区間はこの画面では省略しています。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor); break; }

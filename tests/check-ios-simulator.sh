@@ -25,6 +25,7 @@ cat > "$bundle/Info.plist" <<'PLIST'
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
+<key>UILaunchScreen</key><dict/>
 </dict></plist>
 PLIST
 xcrun --sdk iphonesimulator clang++ -target "$arch-apple-ios15.0-simulator" -isysroot "$sdk" \

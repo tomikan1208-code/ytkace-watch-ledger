@@ -141,6 +141,7 @@ static void CheckMetadataDigest() {
             require(same.count==2 && same[sent[@"id"]]==cloud,@"native history showed duplicate or older revision");
             WLHistoryController *history=[[WLHistoryController alloc] initWithStyle:UITableViewStylePlain];
             UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:history];
+            nav.view.tintColor=UIColor.labelColor;
             self.window.rootViewController=nav;
             [history loadViewIfNeeded];
             [history reloadHistory];
