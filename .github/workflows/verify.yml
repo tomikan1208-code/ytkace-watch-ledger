@@ -1,7 +1,7 @@
 name: Verify source
 on:
   push:
-    branches: [main]
+    branches: [main, 'ios/history-thumbnails-and-chart']
   pull_request:
   workflow_dispatch:
 permissions:
