@@ -145,10 +145,16 @@ static void WLThumbPut(WLHistoryCell *cell,UIImage *image) {
     c.imageProperties.tintColor=nil;
     cell.contentConfiguration=c;
 }
+static UIColor *WLHistoryRepeatColor(long long count) {
+    if (count>=4) return UIColor.systemPurpleColor;
+    if (count==3) return UIColor.systemBlueColor;
+    return UIColor.systemTealColor;
+}
 @interface WLHistoryTrack : UIView
 @property(nonatomic,copy) NSArray<NSArray *> *segments;
 @property(nonatomic) long long axisMax;
 @property(nonatomic,strong) UIColor *fillColor;
+@property(nonatomic) BOOL repeatCounts;
 @end
 @implementation WLHistoryTrack
 - (void)drawRect:(CGRect)rect {
@@ -160,7 +166,7 @@ static void WLThumbPut(WLHistoryCell *cell,UIImage *image) {
     if (!max) return;
     for (NSArray *e in self.segments) {
         CGFloat start=[e[1] doubleValue]/max*width, end=[e[2] doubleValue]/max*width;
-        [self.fillColor setFill];
+        [(self.repeatCounts ? WLHistoryRepeatColor([e[3] longLongValue]) : self.fillColor) setFill];
         UIRectFill(CGRectMake(start,2,MIN(MAX(2,end-start),width-start),height-4));
     }
 }
@@ -208,7 +214,7 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
     label.adjustsFontForContentSizeCategory=YES; label.textColor=UIColor.labelColor; label.adjustsFontSizeToFitWidth=YES;
     [label.widthAnchor constraintEqualToConstant:68].active=YES;
     [row addArrangedSubview:label];
-    WLHistoryTrack *track=[WLHistoryTrack new]; track.segments=segments; track.axisMax=end; track.fillColor=color;
+    WLHistoryTrack *track=[WLHistoryTrack new]; track.segments=segments; track.axisMax=end; track.fillColor=color; track.repeatCounts=(color==nil);
     track.opaque=NO; track.contentMode=UIViewContentModeRedraw; track.accessibilityElementsHidden=YES;
     [track.heightAnchor constraintEqualToConstant:12].active=YES;
     [row addArrangedSubview:track]; [content addArrangedSubview:row];
@@ -434,7 +440,23 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
         line(byVideo?@"動画内のどこを見たか（表示中の全セッション）":@"動画内のどこを見たか（この回）",
             UIFontTextStyleHeadline,UIColor.labelColor);
         NSArray *repeat=WLHistoryRepeats(graphRows);
-        if (repeat.count) WLHistoryLane(content,@"2回以上",repeat,end,UIColor.systemTealColor);
+        if (repeat.count) {
+            WLHistoryLane(content,@"見直し",repeat,end,nil);
+            UIStackView *key=[UIStackView new]; key.spacing=14;
+            NSUInteger n=2;
+            for (NSString *labelText in @[@"2回",@"3回",@"4回以上"]) {
+                UIStackView *entry=[UIStackView new]; entry.spacing=5; entry.alignment=UIStackViewAlignmentCenter;
+                UIView *swatch=[UIView new]; swatch.backgroundColor=WLHistoryRepeatColor((long long)n++);
+                swatch.layer.cornerRadius=2;
+                [swatch.widthAnchor constraintEqualToConstant:10].active=YES;
+                [swatch.heightAnchor constraintEqualToConstant:10].active=YES;
+                UILabel *label=[UILabel new]; label.text=labelText; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+                label.textColor=UIColor.secondaryLabelColor;
+                [entry addArrangedSubview:swatch]; [entry addArrangedSubview:label]; [key addArrangedSubview:entry];
+            }
+            [key addArrangedSubview:[UIView new]];
+            [content addArrangedSubview:key];
+        }
         for (NSNumber *rate in [lanes.allKeys sortedArrayUsingSelector:@selector(compare:)])
             WLHistoryLane(content,[NSString stringWithFormat:@"%g×",rate.doubleValue/1000.0],lanes[rate],end,WLHistoryRate(rate.intValue));
         UIStackView *axis=[UIStackView new]; axis.distribution=UIStackViewDistributionEqualSpacing;
