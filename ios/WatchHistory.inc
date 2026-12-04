@@ -1,3 +1,7 @@
+#include <algorithm>
+#include <map>
+#include <vector>
+
 // Included by WatchLedger.mm; all store access below is on the main thread.
 static NSDictionary *WLHistorySnapshot() {
     NSMutableDictionary *result = [WLArchive mutableCopy] ?: [NSMutableDictionary new];
@@ -74,26 +78,141 @@ static UIColor *WLHistoryRate(int rate) {
     if (rate<1000) return [UIColor colorWithRed:0.35 green:0.49 blue:0.74 alpha:1];
     return UIColor.secondaryLabelColor;
 }
+static NSString *const WLThumbKey=@"WatchLedger.HistoryThumbnails";
+static BOOL WLThumbsEnabled() {
+    return ![NSUserDefaults.standardUserDefaults objectForKey:WLThumbKey] ||
+        [NSUserDefaults.standardUserDefaults boolForKey:WLThumbKey];
+}
+static NSURL *WLThumbURL(NSString *video) {
+    if (!WLMatches(video,@"\\A[A-Za-z0-9_-]{11}\\z")) return nil;
+    return [NSURL URLWithString:[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/mqdefault.jpg",video]];
+}
+static NSCache<NSString *,UIImage *> *WLThumbCache() {
+    static NSCache<NSString *,UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{cache=[NSCache new]; cache.countLimit=48; cache.totalCostLimit=12*1024*1024;});
+    return cache;
+}
+static NSURLSessionDataTask *WLThumbLoad(NSString *video,void (^done)(UIImage *)) {
+    NSURL *url=WLThumbURL(video);
+    if (!url || !WLThumbsEnabled()) return nil;
+    UIImage *cached=[WLThumbCache() objectForKey:video];
+    if (cached) { done(cached); return nil; }
+    NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:url];
+    request.HTTPShouldHandleCookies=NO;
+    [request setValue:@"image/jpeg" forHTTPHeaderField:@"Accept"];
+    NSURLSessionDataTask *task=[WLNetwork() dataTaskWithRequest:request completionHandler:
+        ^(NSData *data,NSURLResponse *response,NSError *error) {
+        NSHTTPURLResponse *http=[response isKindOfClass:NSHTTPURLResponse.class]?(NSHTTPURLResponse *)response:nil;
+        if (error || http.statusCode!=200 || data.length<32 || data.length>512*1024 ||
+            ![http.MIMEType.lowercaseString isEqualToString:@"image/jpeg"]) return;
+        dispatch_async(dispatch_get_main_queue(),^{
+            if (!WLThumbsEnabled()) return;
+            UIImage *original=[UIImage imageWithData:data];
+            if (original.size.width<120 || original.size.width>1280 ||
+                original.size.height<90 || original.size.height>720) return;
+            CGSize size=CGSizeMake(320,180);
+            UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat preferredFormat];
+            format.scale=1; format.opaque=YES;
+            UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+            UIImage *result=[renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context){
+                CGFloat fit=MAX(size.width/original.size.width,size.height/original.size.height);
+                CGSize r=CGSizeMake(original.size.width*fit,original.size.height*fit);
+                [original drawInRect:CGRectMake((size.width-r.width)/2,(size.height-r.height)/2,r.width,r.height)];
+            }];
+            [WLThumbCache() setObject:result forKey:video cost:320*180*4];
+            done(result);
+        });
+    }];
+    [task resume];
+    return task;
+}
+@interface WLHistoryCell : UITableViewCell
+@property(nonatomic,copy) NSString *video;
+@property(nonatomic,strong) NSURLSessionDataTask *imageTask;
+@end
+@implementation WLHistoryCell
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    [self.imageTask cancel]; self.imageTask=nil; self.video=nil;
+}
+@end
+static void WLThumbPut(WLHistoryCell *cell,UIImage *image) {
+    UIListContentConfiguration *c=[(UIListContentConfiguration *)cell.contentConfiguration copy];
+    c.image=image;
+    c.imageProperties.maximumSize=CGSizeMake(108,61);
+    c.imageProperties.cornerRadius=6;
+    c.imageProperties.tintColor=nil;
+    cell.contentConfiguration=c;
+}
 @interface WLHistoryTrack : UIView
 @property(nonatomic,copy) NSArray<NSArray *> *segments;
+@property(nonatomic) long long axisMax;
+@property(nonatomic,strong) UIColor *fillColor;
 @end
 @implementation WLHistoryTrack
 - (void)drawRect:(CGRect)rect {
     (void)rect;
-    long long max=0;
-    for (NSArray *e in self.segments) if ([e[2] longLongValue]>max) max=[e[2] longLongValue];
+    long long max=self.axisMax;
     CGFloat width=CGRectGetWidth(self.bounds),height=CGRectGetHeight(self.bounds);
     [UIColor.tertiarySystemFillColor setFill];
     [[UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:4] fill];
     if (!max) return;
     for (NSArray *e in self.segments) {
         CGFloat start=[e[1] doubleValue]/max*width, end=[e[2] doubleValue]/max*width;
-        [WLHistoryRate([e[3] intValue]) setFill];
+        [self.fillColor setFill];
         UIRectFill(CGRectMake(start,2,MIN(MAX(2,end-start),width-start),height-4));
     }
 }
 @end
 
+// Same counting rule as the Web dashboard: merge overlapping samples within one
+// forward pass, then count independent passes after a backwards seek or new session.
+static NSArray<NSArray *> *WLHistoryRepeats(NSArray<NSDictionary *> *rows) {
+    typedef std::pair<long long,long long> Span;
+    std::map<long long,long long> changes;
+    std::vector<Span> pass;
+    auto finish=[&](){
+        if (pass.empty()) return;
+        std::sort(pass.begin(),pass.end());
+        Span span=pass.front();
+        for (const Span &next:pass) {
+            if (next.first<=span.second) span.second=std::max(span.second,next.second);
+            else { ++changes[span.first]; --changes[span.second]; span=next; }
+        }
+        ++changes[span.first]; --changes[span.second]; pass.clear();
+    };
+    for (NSDictionary *row in rows) {
+        if (![row[@"events"] isKindOfClass:NSArray.class]) continue;
+        for (id raw in row[@"events"]) {
+            if (![raw isKindOfClass:NSArray.class] || [raw count]!=5) continue;
+            NSArray *e=raw;
+            if (![e[1] isKindOfClass:NSNumber.class] || ![e[2] isKindOfClass:NSNumber.class]) continue;
+            long long a=[e[1] longLongValue], b=[e[2] longLongValue];
+            if ([e[0] isEqual:@"seek"] && b<a) finish();
+            if ([e[0] isEqual:@"watch"] && a>=0 && b>a) pass.push_back({a,b});
+        }
+        finish();
+    }
+    NSMutableArray *out=[NSMutableArray new];
+    long long previous=0,n=0;
+    for (const auto &boundary:changes) {
+        if (n>=2 && boundary.first>previous) [out addObject:@[@0,@(previous),@(boundary.first),@(n),@0]];
+        previous=boundary.first; n+=boundary.second;
+    }
+    return out;
+}
+static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *> *segments,long long end,UIColor *color) {
+    UIStackView *row=[UIStackView new]; row.alignment=UIStackViewAlignmentCenter; row.spacing=8;
+    UILabel *label=[UILabel new]; label.text=name; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    label.adjustsFontForContentSizeCategory=YES; label.textColor=UIColor.labelColor; label.adjustsFontSizeToFitWidth=YES;
+    [label.widthAnchor constraintEqualToConstant:68].active=YES;
+    [row addArrangedSubview:label];
+    WLHistoryTrack *track=[WLHistoryTrack new]; track.segments=segments; track.axisMax=end; track.fillColor=color;
+    track.opaque=NO; track.contentMode=UIViewContentModeRedraw; track.accessibilityElementsHidden=YES;
+    [track.heightAnchor constraintEqualToConstant:12].active=YES;
+    [row addArrangedSubview:track]; [content addArrangedSubview:row];
+}
 @interface WLHistoryController : UITableViewController <UISearchResultsUpdating>
 @property(nonatomic,copy) NSArray<NSArray<NSDictionary *> *> *days;
 @property(nonatomic,copy) NSArray<NSString *> *dayTitles;
@@ -133,7 +252,7 @@ static UIColor *WLHistoryRate(int rate) {
     self.navigationItem.searchController=self.search;
     self.navigationItem.hidesSearchBarWhenScrolling=NO;
     self.definesPresentationContext=YES;
-    self.filter=[[UISegmentedControl alloc] initWithItems:@[@"すべて",@"通常動画",@"ショート"]];
+    self.filter=[[UISegmentedControl alloc] initWithItems:@[@"すべて",@"通常動画",@"ショート",@"動画別"]];
     self.filter.selectedSegmentIndex=0;
     [self.filter addTarget:self action:@selector(updateRows) forControlEvents:UIControlEventValueChanged];
     UIView *header=[[UIView alloc] initWithFrame:CGRectMake(0,0,1,50)];
@@ -176,17 +295,22 @@ static UIColor *WLHistoryRate(int rate) {
     NSMutableArray *days=[NSMutableArray new], *titles=[NSMutableArray new], *current=nil;
     NSDate *last=nil;
     NSCalendar *calendar=NSCalendar.currentCalendar;
+    NSMutableSet *seen=[NSMutableSet new];
     for (NSDictionary *row in self.all) {
         if (filter==1 && ![row[@"surface"] isEqual:@"regular"]) continue;
         if (filter==2 && ![row[@"surface"] isEqual:@"shorts"]) continue;
         if (text.length && ![WLHistoryTitle(row) localizedStandardContainsString:text] &&
             ![WLHistoryChannel(row) localizedStandardContainsString:text] &&
             ![row[@"video"] localizedStandardContainsString:text]) continue;
-        NSDate *day=[calendar startOfDayForDate:WLHistoryDate(row)];
+        if (filter==3) {
+            if ([seen containsObject:row[@"video"]]) continue;
+            [seen addObject:row[@"video"]];
+        }
+        NSDate *day=filter==3?[NSDate dateWithTimeIntervalSince1970:0]:[calendar startOfDayForDate:WLHistoryDate(row)];
         if (![last isEqual:day]) {
             last=day;
             current=[NSMutableArray new]; [days addObject:current];
-            [titles addObject:[self.dayFormat stringFromDate:day]];
+            [titles addObject:filter==3?@"動画ごとの履歴":[self.dayFormat stringFromDate:day]];
         }
         [current addObject:row];
     }
@@ -208,8 +332,8 @@ static UIColor *WLHistoryRate(int rate) {
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)section { (void)t; return (NSInteger)self.days[section].count; }
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)section { (void)t; return self.dayTitles[section]; }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)path {
-    UITableViewCell *cell=[t dequeueReusableCellWithIdentifier:@"HistoryRow"];
-    if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"HistoryRow"];
+    WLHistoryCell *cell=[t dequeueReusableCellWithIdentifier:@"HistoryRow"];
+    if (!cell) cell=[[WLHistoryCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"HistoryRow"];
     NSDictionary *row=self.days[path.section][path.row];
     UIListContentConfiguration *c=[UIListContentConfiguration subtitleCellConfiguration];
     c.text=WLHistoryTitle(row); c.textProperties.numberOfLines=2;
@@ -217,19 +341,43 @@ static UIColor *WLHistoryRate(int rate) {
     long long wall=WLHistoryWall(row);
     c.secondaryText=[NSString stringWithFormat:@"%@%@ · %@ · %@", channel.length?[channel stringByAppendingString:@" · "]:@"",
          [self.clockFormat stringFromDate:WLHistoryDate(row)], wall?WLHistoryTime(wall):@"開いただけ", WLHistorySurface(row)];
+    if (self.filter.selectedSegmentIndex==3) {
+        long long total=0; NSUInteger count=0;
+        for (NSDictionary *r in self.all) if ([r[@"video"] isEqual:row[@"video"]]) { total+=WLHistoryWall(r); count++; }
+        c.secondaryText=[NSString stringWithFormat:@"%@%@ · %lu回の記録",channel.length?[channel stringByAppendingString:@" · "]:@"",
+            WLHistoryTime(total),(unsigned long)count];
+    }
     c.secondaryTextProperties.numberOfLines=2;
     c.secondaryTextProperties.color=UIColor.secondaryLabelColor;
     c.image=[UIImage systemImageNamed:[row[@"surface"] isEqual:@"shorts"]?@"rectangle.portrait":@"play.rectangle"];
     c.imageProperties.tintColor=UIColor.secondaryLabelColor;
     cell.contentConfiguration=c;
+    cell.video=row[@"video"];
+    UIImage *thumb=WLThumbsEnabled()?[WLThumbCache() objectForKey:cell.video]:nil;
+    if (thumb) WLThumbPut(cell,thumb);
     cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
     cell.accessibilityIdentifier=@"WatchLedgerHistoryRow";
     return cell;
 }
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)tableCell forRowAtIndexPath:(NSIndexPath *)path {
+    (void)tableView; (void)path;
+    WLHistoryCell *cell=(WLHistoryCell *)tableCell;
+    NSString *video=cell.video;
+    __weak WLHistoryCell *weak=cell;
+    if (WLThumbsEnabled()) cell.imageTask=WLThumbLoad(video,^(UIImage *image){
+        WLHistoryCell *row=weak;
+        if (row && [row.video isEqual:video]) WLThumbPut(row,image);
+    });
+}
+- (void)tableView:(UITableView *)tableView didEndDisplayingCell:(UITableViewCell *)tableCell forRowAtIndexPath:(NSIndexPath *)path {
+    (void)tableView; (void)path;
+    WLHistoryCell *cell=(WLHistoryCell *)tableCell;
+    [cell.imageTask cancel]; cell.imageTask=nil;
+}
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)path {
     NSDictionary *row=self.days[path.section][path.row];
     [t deselectRowAtIndexPath:path animated:YES];
-    UIViewController *detail=[UIViewController new]; detail.title=@"視聴の詳細";
+    UIViewController *detail=[UIViewController new]; detail.title=self.filter.selectedSegmentIndex==3?@"動画の視聴ログ":@"視聴の詳細";
     detail.view.backgroundColor=UIColor.systemBackgroundColor;
     UIScrollView *scroll=[UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints=NO;
     [detail.view addSubview:scroll];
@@ -248,12 +396,22 @@ static UIColor *WLHistoryRate(int rate) {
         label.font=[UIFont preferredFontForTextStyle:style]; label.adjustsFontForContentSizeCategory=YES; label.textColor=color;
         [content addArrangedSubview:label];
     };
+    if (WLThumbsEnabled()) {
+        UIImageView *cover=[[UIImageView alloc] initWithImage:nil]; cover.hidden=YES;
+        cover.contentMode=UIViewContentModeScaleAspectFill; cover.clipsToBounds=YES; cover.layer.cornerRadius=8;
+        [content addArrangedSubview:cover];
+        NSLayoutConstraint *height=[cover.heightAnchor constraintEqualToAnchor:cover.widthAnchor multiplier:9.0/16.0];
+        height.priority=999; height.active=YES;
+        __weak UIImageView *weakCover=cover;
+        WLThumbLoad(row[@"video"],^(UIImage *image){ weakCover.image=image; weakCover.hidden=NO; });
+    }
     line(WLHistoryTitle(row),UIFontTextStyleTitle2,UIColor.labelColor);
     NSString *channel=WLHistoryChannel(row);
     if (channel.length) line(channel,UIFontTextStyleSubheadline,UIColor.secondaryLabelColor);
     long long total=0;
-    NSUInteger count=0;
-    for (NSDictionary *r in self.all) if ([r[@"video"] isEqual:row[@"video"]]) { total+=WLHistoryWall(r); count++; }
+    NSMutableArray *videoRows=[NSMutableArray new];
+    for (NSDictionary *r in self.all) if ([r[@"video"] isEqual:row[@"video"]]) { total+=WLHistoryWall(r); [videoRows addObject:r]; }
+    NSUInteger count=videoRows.count;
     line([NSString stringWithFormat:@"累計 %@ · %luセッション",WLHistoryTime(total),(unsigned long)count],
          UIFontTextStyleHeadline,UIColor.labelColor);
     line([NSString stringWithFormat:@"%@ %@ · %@",[self.dayFormat stringFromDate:WLHistoryDate(row)],
@@ -261,16 +419,40 @@ static UIColor *WLHistoryRate(int rate) {
     NSArray *events=WLHistoryWatch(row);
     line(events.count?[NSString stringWithFormat:@"この回の実再生 %@",WLHistoryTime(WLHistoryWall(row))]:@"この回は開いただけ",
          UIFontTextStyleHeadline,UIColor.labelColor);
-    if (events.count) {
+    BOOL byVideo=self.filter.selectedSegmentIndex==3;
+    if (events.count || (byVideo && total>0)) {
         long long end=0;
         for (NSArray *e in events) end=MAX(end,[e[2] longLongValue]);
-        WLHistoryTrack *track=[WLHistoryTrack new]; track.segments=events; track.opaque=NO;
-        track.accessibilityElementsHidden=YES; track.contentMode=UIViewContentModeRedraw;
-        [track.heightAnchor constraintEqualToConstant:12].active=YES;
-        [content addArrangedSubview:track];
-        line([NSString stringWithFormat:@"0秒 〜 %@（記録がある位置まで）",WLHistoryTime(end)],UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
-        line(@"青：等速未満　灰：1×　橙：1×超　赤：2×以上",UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
-        line(@"重なる区間の色は最後に再生した速度です。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
+        NSArray *graphRows=byVideo?videoRows:@[row];
+        NSMutableDictionary<NSNumber *,NSMutableArray *> *lanes=[NSMutableDictionary new];
+        for (NSDictionary *session in graphRows) for (NSArray *e in WLHistoryWatch(session)) {
+            end=MAX(end,[e[2] longLongValue]);
+            NSNumber *key=e[3];
+            if (!lanes[key]) lanes[key]=[NSMutableArray new];
+            [lanes[key] addObject:e];
+        }
+        line(byVideo?@"動画内のどこを見たか（表示中の全セッション）":@"動画内のどこを見たか（この回）",
+            UIFontTextStyleHeadline,UIColor.labelColor);
+        NSArray *repeat=WLHistoryRepeats(graphRows);
+        if (repeat.count) WLHistoryLane(content,@"2回以上",repeat,end,UIColor.systemTealColor);
+        for (NSNumber *rate in [lanes.allKeys sortedArrayUsingSelector:@selector(compare:)])
+            WLHistoryLane(content,[NSString stringWithFormat:@"%g×",rate.doubleValue/1000.0],lanes[rate],end,WLHistoryRate(rate.intValue));
+        UIStackView *axis=[UIStackView new]; axis.distribution=UIStackViewDistributionEqualSpacing;
+        for (NSString *time in @[@"0秒",WLHistoryTime(end/2),WLHistoryTime(end)]) {
+            UILabel *label=[UILabel new]; label.text=time; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+            label.textColor=UIColor.secondaryLabelColor; [axis addArrangedSubview:label];
+        }
+        UIStackView *inset=[UIStackView new]; UIView *spacer=[UIView new]; [spacer.widthAnchor constraintEqualToConstant:76].active=YES;
+        [inset addArrangedSubview:spacer]; [inset addArrangedSubview:axis]; [content addArrangedSubview:inset];
+        line(@"横軸は動画内の位置です。右端は記録がある位置まで。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
+        NSUInteger repeatsShown=0;
+        for (NSArray *span in repeat) {
+            if (repeatsShown++>=8) { line(@"残りの見直し区間は省略しています。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor); break; }
+            line([NSString stringWithFormat:@"%@ 〜 %@  ·  %@回",
+                WLHistoryTime([span[1] longLongValue]),WLHistoryTime([span[2] longLongValue]),span[3]],
+                UIFontTextStyleSubheadline,UIColor.labelColor);
+        }
+        if (events.count) line(byVideo?@"最新回の再生区間":@"再生区間",UIFontTextStyleHeadline,UIColor.labelColor);
         NSUInteger n=0;
         for (NSArray *e in events) {
             if (n++>=60) { line(@"残りの再生区間はこの画面では省略しています。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor); break; }
@@ -288,6 +470,16 @@ static UIColor *WLHistoryRate(int rate) {
         line([NSString stringWithFormat:@"%@ → %@",WLHistoryTime([e[1] longLongValue]),WLHistoryTime([e[2] longLongValue])],
             UIFontTextStyleSubheadline,UIColor.labelColor);
     }
+    if (byVideo && videoRows.count>1) {
+        line(@"視聴した回",UIFontTextStyleHeadline,UIColor.labelColor);
+        NSUInteger limit=0;
+        for (NSDictionary *session in videoRows) {
+            if (limit++>=20) { line(@"直近20回を表示しています。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor); break; }
+            line([NSString stringWithFormat:@"%@ %@ · %@",
+                [self.dayFormat stringFromDate:WLHistoryDate(session)],[self.clockFormat stringFromDate:WLHistoryDate(session)],
+                WLHistoryTime(WLHistoryWall(session))],UIFontTextStyleSubheadline,UIColor.labelColor);
+        }
+    }
     [self.navigationController pushViewController:detail animated:YES];
 }
 - (void)options {
@@ -300,6 +492,13 @@ static UIColor *WLHistoryRate(int rate) {
         [a addAction:[UIAlertAction actionWithTitle:@"端末の履歴だけ表示" style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *action){ self.cloudRun++; [self.cloudTask cancel]; self.cloudTask=nil; [self.remote removeAllObjects]; self.cloudStatus=nil; [self reloadHistory]; }]];
     }
+    [a addAction:[UIAlertAction actionWithTitle:WLThumbsEnabled()?@"サムネイルを隠す":@"サムネイルを表示"
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action){
+            BOOL on=!WLThumbsEnabled();
+            [NSUserDefaults.standardUserDefaults setBool:on forKey:WLThumbKey];
+            if (!on) [WLThumbCache() removeAllObjects];
+            [self updateRows];
+        }]];
     [a addAction:[UIAlertAction actionWithTitle:@"同期とバックアップ設定" style:UIAlertActionStyleDefault
         handler:^(__unused UIAlertAction *action){ WLConfigure(self); }]];
     [a addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];

@@ -73,6 +73,7 @@ static void CheckMetadataDigest() {
     NSString *phase=NSProcessInfo.processInfo.arguments.lastObject;
     NSString *result=@"ok";
     @try {
+        [NSUserDefaults.standardUserDefaults setBool:NO forKey:WLThumbKey];
         WLFile=doc(@"synthetic-ledger.json");
         WLEndpoint=@"https://example.test";
         WLToken=[@"t" stringByPaddingToLength:40 withString:@"t" startingAtIndex:0];
@@ -174,8 +175,31 @@ static void CheckMetadataDigest() {
                     @"surface":parts[2],@"events":@[@[@"watch",@0,@42000,@1500,@28000]]};
             }
             [WLQueue removeObjectForKey:pending[@"id"]];
-            history.filter.selectedSegmentIndex=0;
+            require([WLThumbURL(@"aqz-KE-bpKQ").host isEqual:@"i.ytimg.com"] && WLThumbURL(@"../not-safe")==nil,@"thumbnail origin validation failed");
+            NSArray *overlap=WLHistoryRepeats(@[sample]);
+            require(overlap.count==1 && [overlap[0][1] longLongValue]==85000 &&
+                [overlap[0][2] longLongValue]==130000 && [overlap[0][3] intValue]==2,@"rewind overlap counted incorrectly");
+            NSDictionary *jitter=@{@"events":@[@[@"watch",@0,@5000,@1000,@5000],@[@"watch",@4800,@9000,@1000,@4200]]};
+            require(WLHistoryRepeats(@[jitter]).count==0,@"same pass jitter counted as a rewatch");
+            UIGraphicsImageRenderer *fixture=[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(320,180)];
+            for (NSDictionary *item in WLHistorySnapshot().allValues) {
+                UIColor *color=[item[@"surface"] isEqual:@"shorts"]?[UIColor colorWithRed:.50 green:.32 blue:.42 alpha:1]:
+                    [UIColor colorWithRed:.20 green:.34 blue:.43 alpha:1];
+                UIImage *image=[fixture imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx){
+                    [color setFill]; UIRectFill(CGRectMake(0,0,320,180));
+                    [UIColor.whiteColor setFill];
+                    UIBezierPath *tri=[UIBezierPath bezierPath]; [tri moveToPoint:CGPointMake(143,68)];
+                    [tri addLineToPoint:CGPointMake(181,90)]; [tri addLineToPoint:CGPointMake(143,112)]; [tri closePath]; [tri fill];
+                }];
+                [WLThumbCache() setObject:image forKey:item[@"video"]];
+            }
+            [NSUserDefaults.standardUserDefaults setBool:YES forKey:WLThumbKey];
+            history.filter.selectedSegmentIndex=3;
             [history reloadHistory];
+            require(history.days.count==1 && history.days[0].count==5,@"video view did not group by ID");
+            UITableViewCell *first=[history tableView:history.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+            require([(UIListContentConfiguration *)first.contentConfiguration image].size.width==320,@"cached thumbnail not shown");
+
             if ([phase isEqual:@"detail"])
                 [history tableView:history.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
 
