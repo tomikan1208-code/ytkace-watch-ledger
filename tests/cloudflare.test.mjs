@@ -180,7 +180,10 @@ test('thumbnail is opt-in, viewer-only, bounded and does not pass through client
   const initialHtml=await initial.text();
   assert.match(initialHtml,/<button name="thumbnail" value="1">YouTubeのサムネイルを表示/);
   assert.doesNotMatch(initialHtml,/<img|i\.ytimg\.com|\/api\/v1\/thumbnail/);
-  assert.equal((await c.fetch('/?thumbnail=1')).status,400);
+  const lazy=await c.fetch('/?thumbnail=1');
+  assert.equal(lazy.status,200);
+  assert.match(lazy.headers.get('Content-Security-Policy'),/img-src 'self'/);
+  assert.match(await lazy.text(),/loading="lazy"/);
   assert.equal((await c.fetch(page+'&thumbnail=other')).status,400);
   assert.equal((await c.fetch(image,'none')).status,401);
   assert.equal((await c.fetch(image,'device')).status,401);
@@ -274,9 +277,8 @@ test('playback surface survives sync and backup without rewriting legacy records
   }
   const data=await (await c.fetch(backup)).json();
   assert.deepEqual(new Map(data.sessions.map(d=>[d.id,d])),new Map([legacy,shorts,regular].map(d=>[d.id,d])));
-  const r=await c.fetch('/?range=all&video=aaaaaaaaaaa');
-  const html=await r.text();
-  assert.match(html,/<td>ショート画面<\/td>/);
-  assert.match(html,/<td>通常プレイヤー<\/td>/);
-  assert.match(html,/<td>不明<\/td>/);
+  for (const [row,label] of [[shorts,'ショート画面'],[regular,'通常プレイヤー'],[legacy,'不明']]) {
+    const html=await (await c.fetch('/?range=all&video=aaaaaaaaaaa&session='+row.id)).text();
+    assert.ok(html.includes(' · '+label+'</span>'));
+  }
 });
