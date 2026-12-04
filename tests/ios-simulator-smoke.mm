@@ -132,6 +132,25 @@ static void CheckMetadataDigest() {
             require([sent[@"events"][1] isEqual:@[@"watch",@0,@10000,@2000,@5000]],@"playback interval changed");
             require([sent[@"title"] isEqual:@"試聴/😀 \"test\" \\ after"] &&
                     [sent[@"channel"] isEqual:@"番組/Ch"] && !pending[@"title"],@"metadata not preserved after relaunch");
+            require(WLHistorySnapshot().count==2,@"native history omitted local records");
+            require(WLHistoryWall(sent)==5000 && WLHistoryWall(pending)==0,@"native history confused real time and media time");
+            NSMutableDictionary *cloud=[sent mutableCopy];
+            cloud[@"revision"]=@([sent[@"revision"] longLongValue]+1);
+            require(WLHistoryRemoteRow(cloud),@"native history rejected compatible cloud record");
+            NSDictionary *same=WLHistoryMerge(WLHistorySnapshot(),@{sent[@"id"]:cloud});
+            require(same.count==2 && same[sent[@"id"]]==cloud,@"native history showed duplicate or older revision");
+            WLHistoryController *history=[[WLHistoryController alloc] initWithStyle:UITableViewStylePlain];
+            UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:history];
+            self.window.rootViewController=nav;
+            [history loadViewIfNeeded];
+            [history reloadHistory];
+            require(history.all.count==2 && history.days.count>=1,@"history list did not load");
+            history.filter.selectedSegmentIndex=2;
+            [history updateRows];
+            require(history.days.count==1 && history.days[0].count==1,@"Shorts filter included unknown surface");
+            [history tableView:history.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+            require(nav.topViewController!=history,@"native detail navigation failed");
+
         } else require(NO,@"unknown phase");
     } @catch (NSException *exc) { result=exc.reason; }
     [result writeToURL:doc([phase stringByAppendingString:@".txt"]) atomically:YES encoding:NSUTF8StringEncoding error:nullptr];

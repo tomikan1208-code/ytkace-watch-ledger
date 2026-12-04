@@ -824,3 +824,5 @@ void WLConfigure(UIViewController *vc) {
     }
     [vc presentViewController:d animated:YES completion:nil];
 }
+
+#import "WatchHistory.inc"
