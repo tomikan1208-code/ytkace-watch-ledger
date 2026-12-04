@@ -25,8 +25,15 @@ jobs:
           python3 tests/check-ytkace-link.py "$src" --output "$RUNNER_TEMP/sideloadly/YTKACE.dylib"
           cp ios/replace-ytkace-dylib.py "$RUNNER_TEMP/sideloadly/"
           (cd "$RUNNER_TEMP/sideloadly" && shasum -a 256 YTKACE.dylib replace-ytkace-dylib.py > SHA256SUMS.txt)
-      - name: Exercise retention across iPhone Simulator relaunch
-        run: sh tests/check-ios-simulator.sh
+      - name: Exercise retention and native history on iPhone Simulator
+        run: LEDGER_UI_ARTIFACT_DIR="$RUNNER_TEMP/ledger-ui" sh tests/check-ios-simulator.sh
+      - name: Upload native history screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Watch-Ledger-iPhone-UI
+          path: ${{ runner.temp }}/ledger-ui/
+          retention-days: 14
+          if-no-files-found: error
       - name: Upload unsigned YTKACE test build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

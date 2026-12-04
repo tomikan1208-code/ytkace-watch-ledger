@@ -124,7 +124,7 @@ static void CheckMetadataDigest() {
             require(!WLCurrent[@"title"] && !WLCurrent[@"channel"],@"video transition leaked old metadata");
             WLClose();
             require(WLQueue.count==1 && WLArchive.count==1,@"next pending not retained");
-        } else if ([phase isEqual:@"read"]) {
+        } else if ([phase isEqual:@"read"] || [phase isEqual:@"detail"]) {
             require(WLQueue.count==1 && WLArchive.count==1,@"record missing after relaunch");
             NSDictionary *sent=WLArchive.allValues.firstObject, *pending=WLQueue.allValues.firstObject;
             require([sent[@"video"] isEqual:@"aaaaaaaaaaa"] && [pending[@"video"] isEqual:@"bbbbbbbbbbb"],@"bad history split");
@@ -148,8 +148,35 @@ static void CheckMetadataDigest() {
             history.filter.selectedSegmentIndex=2;
             [history updateRows];
             require(history.days.count==1 && history.days[0].count==1,@"Shorts filter included unknown surface");
+            // Test navigation first. Then swap in clearly synthetic, realistic fixture rows for screenshots.
             [history tableView:history.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
             require(nav.topViewController!=history,@"native detail navigation failed");
+            [nav popToRootViewControllerAnimated:NO];
+            long long now=(long long)(NSDate.date.timeIntervalSince1970*1000);
+            NSMutableDictionary *sample=[sent mutableCopy];
+            sample[@"started"]=@(now-3600000);
+            sample[@"title"]=@"写真から部屋を3Dにする";
+            sample[@"channel"]=@"3D実験ノート";
+            sample[@"surface"]=@"regular";
+            sample[@"events"]=@[@[@"watch",@0,@35000,@1000,@35000],@[@"watch",@35000,@150000,@2000,@57500],
+                @[@"seek",@150000,@85000,@0,@0],@[@"watch",@85000,@130000,@1500,@30000]];
+            WLArchive[sample[@"id"]]=sample;
+            NSArray *labels=@[@[@"ねこの視点で散歩してみた",@"日常の断片",@"shorts"],
+                @[@"移動ロボットの旋回を比べる",@"工作室ログ",@"regular"],
+                @[@"雨の駅を歩く",@"街角メモ",@"regular"],
+                @[@"30秒でわかる立体音響",@"音の観察帳",@"shorts"]];
+            for (NSUInteger i=0;i<labels.count;i++) {
+                NSArray *parts=labels[i];
+                NSString *sid=[[NSUUID UUID] UUIDString].lowercaseString;
+                WLQueue[sid]=@{@"id":sid,@"video":[NSString stringWithFormat:@"sampleabc%02lu",(unsigned long)i],
+                    @"started":@(now-(3+i*12)*3600000LL),@"revision":@1,@"title":parts[0],@"channel":parts[1],
+                    @"surface":parts[2],@"events":@[@[@"watch",@0,@42000,@1500,@28000]]};
+            }
+            [WLQueue removeObjectForKey:pending[@"id"]];
+            history.filter.selectedSegmentIndex=0;
+            [history reloadHistory];
+            if ([phase isEqual:@"detail"])
+                [history tableView:history.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
 
         } else require(NO,@"unknown phase");
     } @catch (NSException *exc) { result=exc.reason; }

@@ -41,8 +41,13 @@ xcrun simctl bootstatus "$sim" -b
 xcrun simctl install "$sim" "$bundle"
 id=net.watchledger.simulatorsmoke
 data="$(xcrun simctl get_app_container "$sim" "$id" data)"
-for phase in write read; do
-  xcrun simctl launch "$sim" "$id" "$phase"
+out="${LEDGER_UI_ARTIFACT_DIR:-}"
+if [ -n "$out" ]; then
+  mkdir -p "$out"
+  xcrun simctl status_bar "$sim" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100 || true
+fi
+for phase in write read detail; do
+  xcrun simctl launch "$sim" "$id" -AppleLanguages "(ja)" -AppleLocale ja_JP "$phase"
   result="$data/Documents/$phase.txt"
   n=0
   while [ ! -s "$result" ] && [ "$n" -lt 25 ]; do sleep 1; n=$((n+1)); done
@@ -50,6 +55,10 @@ for phase in write read; do
   message="$(cat "$result")"
   printf '%s: %s\n' "$phase" "$message"
   test "$message" = ok
+  if [ -n "$out" ] && [ "$phase" != write ]; then
+    sleep 1
+    xcrun simctl io "$sim" screenshot "$out/WatchLedger-$phase.png"
+  fi
   xcrun simctl terminate "$sim" "$id"
 done
 echo "iPhone Simulator: pending and confirmed local copies survive relaunch; a failed write preserves pending data."
