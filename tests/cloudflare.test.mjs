@@ -155,7 +155,7 @@ test('dashboard uses newest known labels for each field, escapes HTML and handle
   for(const d of [old,newer,titleOnly,recentBlank,unrelated]) assert.equal((await c.fetch(write,'device',d)).status,204);
   const overview=await (await c.fetch('/?range=all')).text();
   const escaped='Fresh &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;!';
-  assert.ok(overview.includes(escaped+'<small>Studio &amp; &quot;friends&quot;</small>'));
+  assert.ok(overview.includes(escaped+'</span><small>Studio &amp; &quot;friends&quot;</small>'));
   assert.match(overview,/>bbbbbbbbbbb<\/a>/); // Legacy ID fallback, including transitions.
   assert.doesNotMatch(overview,/<script>|<img/);
   const detail=await (await c.fetch('/?range=all&video=aaaaaaaaaaa')).text();
