@@ -45,7 +45,7 @@ data="$(xcrun simctl get_app_container "$sim" "$id" data)"
 out="${LEDGER_UI_ARTIFACT_DIR:-}"
 if [ -n "$out" ]; then
   mkdir -p "$out"
-  xcrun simctl status_bar "$sim" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100 || true
+  xcrun simctl status_bar "$sim" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100 || true
 fi
 for phase in write read detail; do
   xcrun simctl launch "$sim" "$id" -AppleLanguages "(ja)" -AppleLocale ja_JP "$phase"
