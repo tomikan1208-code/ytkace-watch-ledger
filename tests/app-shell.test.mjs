@@ -104,3 +104,23 @@ test("recorded long pauses use an equally short wavy break without changing watc
  assert.doesNotMatch(path(draw(9999)),/q/);
  assert.match(draw(0),/一時停止（長さ不明）/);
 });
+
+test("join is opt-in and never crosses another video's intervening record",()=>{
+ const first={...a,events:[["open",0,0,0,0],["watch",0,6000,1000,6000]]};
+ const second={...b,started:first.started+90000,surface:first.surface,events:[["open",6000,6000,0,0],["watch",6000,10000,1000,4000]]};
+ const opts=join=>dashboardOptions(new URL("/?range=all&video="+a.video+"&session="+first.id+(join?"&join=1":""),"https://example.test"));
+ const render=(join,prev,rows=[first,second])=>renderDashboard(opts(join),{sessions:rows,partial:false,previous:new Map([[second.id,prev]])});
+ assert.match(render(false,first.id),/同じ動画の近い記録をつなぐ/);
+ assert.doesNotMatch(render(false,first.id),/data-gap/);
+ assert.match(render(true,first.id),/2件の近い記録を表示中/);
+ assert.match(render(true,first.id),/data-gap="1"/);
+ assert.doesNotMatch(render(true,c.id),/data-gap/);
+ assert.doesNotMatch(render(true,first.id,[first,{...second,started:first.started+360000}]),/data-gap/);
+});
+test("unexplained media position gap is not shown as either a pause or a seek",()=>{
+ const session={...a,events:[["open",0,0,0,0],["watch",0,5000,1000,5000],["unknown",5000,5000,0,0],["play",30000,30000,0,0],["watch",30000,35000,1000,5000]]};
+ const html=renderDashboard(dashboardOptions(new URL("/?range=all&video="+a.video+"&session="+a.id,"https://example.test")),{sessions:[session],partial:false});
+ assert.match(html,/data-gap="1"/);
+ assert.match(html,/この回の実再生 10秒/);
+ assert.doesNotMatch(html,/data-pause-ms|一時停止（長さ不明）|スキップ・巻き戻し/);
+});
