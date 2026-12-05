@@ -72,3 +72,20 @@ test("each cumulative video scales exact source intervals from zero to its own m
  for(let i=0;i<hues.length;i++) assert.ok(Math.abs((hues[i]-hues[(i+1)%7]+360)%360-360/7)<0.0002);
  assert.doesNotMatch(seven,/4回以上/);
 });
+
+test("one viewing session renders a real-playback trajectory, with pause duration not invented",()=>{
+ const session={...a,events:[["open",0,0,0,0],["watch",0,20000,1000,20000],
+  ["watch",20000,60000,2000,20000],["seek",60000,35000,0,0],["watch",35000,50000,1000,15000],
+  ["seek",50000,90000,0,0],["pause",90000,90000,0,0],["watch",90000,120000,2000,15000]]};
+ const render=query=>renderDashboard(dashboardOptions(new URL("/?range=all&video="+a.video+query,"https://example.test")),{sessions:[session],partial:false});
+ const plot=render("&session="+a.id);
+ assert.match(plot,/id="trajectory"/);
+ assert.match(plot,/再生した時間（停止時間を除く）/);
+ assert.match(plot,/巻き戻し -25秒/);
+ assert.match(plot,/スキップ \+40秒/);
+ assert.match(plot,/<circle[^>]+><title>一時停止（長さ不明）/);
+ assert.match(plot,/<title>2×/);
+ assert.doesNotMatch(plot,/id="timeline"/);
+ assert.match(render(""),/id="timeline"/);
+ assert.doesNotMatch(render(""),/id="trajectory"/);
+});

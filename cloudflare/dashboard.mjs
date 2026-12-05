@@ -276,6 +276,46 @@ function renderTimeline({viewed,heat,single,speedSpans,speeds},cumulative) {
         <details><summary>速度別の正確な区間を見る</summary>${details}</details></figure>`,"","timeline");
 }
 
+function renderPlaybackTrajectory(events) {
+    const colours={normal:"#4a78e4",fast:"#c77b14",slow:"#7b62bf",forward:"#288444",back:"#c74483",pause:"#77808d"};
+    const time=ms=>Math.floor(ms/60000)+":"+String(Math.floor(ms/1000)%60).padStart(2,"0");
+    const segments=[], ticks=new Set();
+    let elapsed=0, position=0;
+    for (const [kind,a,b,rate,wall] of events) {
+        if (kind==="watch" && wall>0) {
+            segments.push([elapsed,a,elapsed+wall,b,rate===1000?"normal":rate>1000?"fast":"slow",rate]);
+            elapsed+=wall;
+        } else if (kind==="seek" && a!==b) segments.push([elapsed,a,elapsed,b,b>a?"forward":"back",0]);
+        else if (kind==="pause") segments.push([elapsed,a,elapsed,a,"pause",0]);
+        else continue;
+        position=Math.max(position,a,b);
+    }
+    if (!segments.length)
+        return '<section id="trajectory"><h2>視聴軌跡</h2><p class="quiet">この回には再生位置の移動が記録されていません。</p></section>';
+    const limit=v=>{const target=Math.max(4000,v)/4;const unit=10**Math.floor(Math.log10(target));const step=unit*([1,2,2.5,5,10].find(n=>n*unit>=target)??10);return Math.ceil(Math.max(v,4000)/step)*step;};
+    const xmax=limit(elapsed),ymax=limit(position);
+    const x=t=> +(52+t/xmax*478).toFixed(2), y=p=> +(202-p/ymax*174).toFixed(2);
+    const used=new Set(segments.map(s=>s[4]));
+    const labels={normal:"等速",fast:"倍速",slow:"低速",forward:"スキップ",back:"巻き戻し",pause:"一時停止"};
+    const grid=Array.from({length:5},(_,i)=>{
+        const X=x(xmax*i/4),Y=y(ymax*i/4);
+        return `<path d="M${X} 28V202M52 ${Y}H530" stroke="currentColor" opacity=".18" stroke-dasharray="3 4"/><text x="${X}" y="221" text-anchor="middle">${time(xmax*i/4)}</text><text x="45" y="${Y+4}" text-anchor="end">${time(ymax*i/4)}</text>`;
+    }).join("");
+    const plotted=segments.map(([a,p,b,q,k,rate])=>{
+        const X=x(a),Y=y(p),xx=x(b),yy=y(q),stroke=colours[k];
+        if(k==="pause")return `<circle cx="${X}" cy="${Y}" r="4" fill="${stroke}"><title>一時停止（長さ不明）</title></circle>`;
+        if(rate>0){
+            const key=rate+":"+Math.floor(a/xmax*12);
+            const show=xx-X>=25&&!ticks.has(key);
+            if(show)ticks.add(key);
+            return `<path d="M${X} ${Y}L${xx} ${yy}" fill="none" stroke="${stroke}" stroke-width="3" stroke-linecap="round"><title>${rate/1000}×</title></path>${show?`<text x="${(X+xx)/2}" y="${(Y+yy)/2-5}" fill="${stroke}" text-anchor="middle">${rate/1000}×</text>`:""}`;
+        }
+        const d=q>p?5:-5;
+        return `<path d="M${X} ${Y}V${yy}" fill="none" stroke="${stroke}" stroke-width="2" stroke-dasharray="4 3"><title>${labels[k]} ${q>p?"+":""}${(q-p)/1000}秒</title></path><path d="M${X-4} ${yy+d}L${X} ${yy}l4 ${d}" fill="none" stroke="${stroke}" stroke-width="2"/>`;
+    }).join("");
+    return `<section id="trajectory"><h2>視聴軌跡</h2><div class="quiet" style="display:flex;gap:.25rem .7rem;flex-wrap:wrap;margin:.5rem 0;font-size:.85rem">${Object.entries(labels).filter(([k])=>used.has(k)).map(([k,label])=>`<span><span style="color:${colours[k]}">●</span> ${label}</span>`).join("")}</div><svg role="img" aria-label="横軸は再生した時間、縦軸は動画内の位置" viewBox="0 0 548 252" style="width:100%;display:block;color-scheme:light dark;font:16px system-ui;color:var(--ink)" fill="currentColor"><text x="52" y="15">動画内の位置</text>${grid}<path d="M52 28V202H530" fill="none" stroke="currentColor" opacity=".6"/>${plotted}<text x="290" y="244" text-anchor="middle">再生した時間（停止時間を除く）</text></svg><p class="quiet">今のログは停止の長さを保存していないため、横軸は再生した時間。一時停止は点、シークは点線で表示します。</p></section>`;
+}
+
 const appStyles = `
 .top{display:grid;grid-template-columns:1fr minmax(0,2fr) 1fr;align-items:center;gap:.4rem;min-height:3rem}
 .top h1{text-align:center;font-size:1.18rem;white-space:nowrap}.top .back{justify-self:start}.top form{justify-self:end}
@@ -381,7 +421,7 @@ export function renderDashboard(options, result) {
         <nav class="scope chips" aria-label="視聴の集計範囲"><a href="${href(options,{session:""})}"${selected?"":' aria-current="page"'}>累計</a>${active?`<a href="${href(options,{session:active.id})}"${selected?' aria-current="page"':""}>1回ごと</a>`:""}</nav>
         ${session&&!selected?'<p class="warning" role="status">指定した視聴回は、この期間にはありません。累計を表示しています。</p>':""}
         <p class="description"><strong>${selected?"この回の実再生":"実再生"} ${duration(totals.wall)}</strong> ${selected?`<span class="quiet">${clock(selected.started)} · ${surfaceLabel(selected.surface)}</span>`:`<span class="quiet"> · ${sessions.length}セッション</span>`}</p>
-        ${sessionForm}${renderTimeline(showing,!selected)}
+        ${sessionForm}${selected ? renderPlaybackTrajectory(selected.events) : renderTimeline(showing,true)}
         ${heat.length?section("繰り返し見た区間",table(["動画内の範囲","再生回数"],heat.slice(0,150).map(([a,b,n])=>[`${mediaTime(a)} → ${mediaTime(b)}`,n])),"巻き戻しや別の視聴回で見直した範囲。速度を切り替えただけの重なりは数えません。"):""}
         ${seeks.length?section("スキップ・巻き戻し",table(["移動前 → 移動後","種類"],seeks.slice(0,100).map(([,a,b])=>[`${mediaTime(a)} → ${mediaTime(b)}`,a>b?"巻き戻し":"スキップ"]))):""}
         ${summaries}<div class="grid">${card("重複なしの視聴範囲",duration(unique))}${card("2回以上見た範囲",duration(repeated))}</div></details></article>`;

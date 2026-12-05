@@ -240,6 +240,7 @@ static BOOL smokeText(UIView *root, NSString *text) {
                 UISegmentedControl *selector=(UISegmentedControl *)smokeView(page.view,@"WatchLedgerDetailScope");
                 selector.selectedSegmentIndex=1;
                 [selector sendActionsForControlEvents:UIControlEventValueChanged];
+                require(smokeView(page.view,@"WatchLedgerTrajectory")!=nil,@"single-session trajectory did not render");
                 require([page.view.accessibilityIdentifier isEqual:@"WatchLedgerSingle"] &&
                     smokeText(page.view,@"この回の実再生 2分2秒"),@"switching modes changed the chosen session or retained total");
                 UIButton *choose=(UIButton *)smokeView(page.view,@"WatchLedgerChooseSession");
