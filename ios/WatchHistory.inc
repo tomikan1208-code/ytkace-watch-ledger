@@ -147,8 +147,10 @@ static void WLThumbPut(WLHistoryCell *cell,UIImage *image) {
 }
 static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
     if (maxCount>=4) {
-        CGFloat t=(CGFloat)count/maxCount;
-        return [UIColor colorWithRed:(236-148*t)/255 green:(239-203*t)/255 blue:(247-70*t)/255 alpha:1];
+        if (count==0) return [UIColor colorWithRed:215.0/255 green:219.0/255 blue:226.0/255 alpha:1];
+        CGFloat hue=fmod(570.0-360.0*(count-1)/maxCount,360.0)/360.0;
+        // HSV equivalent of the Web chart's HSL(hue, 76%, 50%).
+        return [UIColor colorWithHue:hue saturation:0.76/0.88 brightness:0.88 alpha:1];
     }
     if (count==3) return UIColor.systemBlueColor;
     return UIColor.systemTealColor;
@@ -564,7 +566,7 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
             }
             [key addArrangedSubview:[UIView new]];
             [content addArrangedSubview:key];
-            if (dynamic) line([NSString stringWithFormat:@"最多%lld回。色は1回ごとに変わります。",maxRepeat],
+            if (dynamic) line([NSString stringWithFormat:@"最多%lld回。色相は1回ごとに変わります。",maxRepeat],
                 UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
         }
         for (NSNumber *rate in [lanes.allKeys sortedArrayUsingSelector:@selector(compare:)])

@@ -226,8 +226,10 @@ function timelineRow(label, spans, end, colour) {
 const repeatColours = ["#008689","#1967d2"];
 const repeatColour = (count,max) => {
     if (max < 4) return repeatColours[count-2];
-    const from = [236,239,247], to = [88,36,177], t = count/max;
-    return "rgb(" + from.map((v,i)=>(v+(to[i]-v)*t).toFixed(4)).join(",") + ")";
+    if (count === 0) return "#d7dbe2";
+    // Sample the hue wheel without duplicating its first colour at the end.
+    const hue = (570 - 360*(count-1)/max) % 360;
+    return "hsl(" + hue.toFixed(4) + ",76%,50%)";
 };
 function repeatLegend(max) {
     if (max < 4) return [2,3].filter(n=>n<=max);
@@ -257,7 +259,7 @@ function renderTimeline({viewed,heat,single,speedSpans,speeds},cumulative) {
         `<path data-count="${count}" fill="${repeatColour(count,max)}" d="${spans.map(([a,b])=>`M${x(a)} 0H${x(b)}V12H${x(a)}Z`).join("")}"><title>${count}回</title></path>`).join("");
     const repeatRow = !max ? "" : `<div class="timeline-row"><span class="timeline-label">${dynamic ? "再生回数" : "見直し"}</span><svg role="img" aria-label="${dynamic ? `再生回数、0回から最多${max}回` : "繰り返し再生した区間"}" viewBox="0 0 1000 12" preserveAspectRatio="none">${dynamic ? `<path data-count="0" fill="${repeatColour(0,max)}" d="M0 0H1000V12H0Z"><title>0回</title></path>` : ""}${paths}</svg></div>
         <div class="legend">${repeatLegend(max).map(n=>`<span style="--swatch:${repeatColour(n,max)}">${n}回</span>`).join("")}</div>
-        ${dynamic ? `<p class="quiet repeat-note">${cumulative ? "この動画の表示中の履歴" : "この視聴回"}で最多${max}回。色は1回ごとに変わります。</p>` : ""}`;
+        ${dynamic ? `<p class="quiet repeat-note">${cumulative ? "この動画の表示中の履歴" : "この視聴回"}で最多${max}回。色相は1回ごとに変わります。</p>` : ""}`;
     const exactRates = shownRates.slice().sort((a,b) => Number(b===2000)-Number(a===2000) || a-b);
     const details = exactRates.map(rate => {
         const spans = speedSpans.get(rate);
