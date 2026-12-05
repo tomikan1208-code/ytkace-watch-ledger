@@ -166,7 +166,8 @@ static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
     if (plot.size.width<30 || plot.size.height<35) return;
     NSMutableArray<NSArray *> *lines=[NSMutableArray new];
     long long elapsed=0, end=0;
-    BOOL timedPause=NO, compressedPause=NO;
+    BOOL timedPause=NO, compressedPause=NO, pendingGap=NO;
+    long long previous=-1;
     for (id raw in self.events) {
         if (![raw isKindOfClass:NSArray.class] || [raw count]!=5) continue;
         NSArray *e=raw;
@@ -175,15 +176,26 @@ static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
         long long a=[e[1] longLongValue], b=[e[2] longLongValue], wall=[e[4] longLongValue];
         int rate=[e[3] intValue], kind=0;
         if (a<0 || b<0 || a>604800000 || b>604800000) continue;
+        if ([e[0] isEqual:@"open"]) { if(previous<0) previous=a; continue; }
+        if ([e[0] isEqual:@"unknown"] || [e[0] isEqual:@"waiting"]) { pendingGap=YES; continue; }
         if ([e[0] isEqual:@"watch"] && wall>0 && wall<=86400000 && rate>0) kind=1;
         else if ([e[0] isEqual:@"seek"] && a!=b) kind=b>a?2:3;
         else if ([e[0] isEqual:@"pause"]) kind=4;
         if (!kind) continue;
+        if(previous>=0 && (pendingGap || std::abs(a-previous)>=1000)) {
+            [lines addObject:@[@(elapsed),@(previous),@(elapsed),@(a),@5,@0,@0]];
+            end=MAX(end,previous);
+        }
+        pendingGap=NO; previous=b;
         long long next=elapsed+(kind==1?wall:kind==4?std::min(10000LL,std::max(0LL,wall)):0);
         if (kind==4 && wall>0) timedPause=YES;
         if (kind==4 && wall>=10000) compressedPause=YES;
         [lines addObject:@[@(elapsed),@(a),@(next),@(b),@(kind),@(rate),@(wall)]];
         elapsed=next; end=MAX(end,MAX(a,b));
+    }
+    if (pendingGap && previous>=0) {
+        [lines addObject:@[@(elapsed),@(previous),@(elapsed),@(previous),@5,@0,@0]];
+        end=MAX(end,previous);
     }
     if (!lines.count) return;
     auto nice=[](long long v) -> CGFloat {
@@ -220,6 +232,18 @@ static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
         UIColor *color=kind==2?UIColor.systemGreenColor:kind==3?UIColor.systemPinkColor:
             kind==4?UIColor.systemGrayColor:rate==1000?UIColor.systemBlueColor:
             rate>1000?UIColor.systemOrangeColor:UIColor.systemPurpleColor;
+        if (kind==5) {
+            UIColor *tone=UIColor.secondaryLabelColor; [tone setStroke];
+            UIBezierPath *gap=[UIBezierPath bezierPath]; CGFloat dash[]={2,3};
+            [gap moveToPoint:CGPointMake(X,Y)]; [gap addLineToPoint:CGPointMake(U,V)];
+            [gap setLineDash:dash count:2 phase:0]; gap.lineWidth=1.3; [gap stroke];
+            [UIColor.systemBackgroundColor setFill];
+            for (CGFloat point : {Y,V}) {
+                UIBezierPath *dot=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(X-2.5,point-2.5,5,5)];
+                [dot fill]; [dot stroke];
+            }
+            continue;
+        }
         if (kind==4) {
             long long wall=[e[6] longLongValue];
             if (wall<=0) {
@@ -649,7 +673,7 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
             graph.accessibilityLabel=@"視聴軌跡。横軸は再生した時間、縦軸は動画内の位置。";
             [graph.heightAnchor constraintEqualToConstant:222].active=YES;
             [content addArrangedSubview:graph];
-            line(@"10秒以上の停止は波線で省略します。長さが不明な停止は点で表示します。",
+            line(@"10秒以上の停止は波線で省略します。長さが不明な停止は点。白抜きの点は記録が途切れた区間です。",
                 UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
         } else {
             line(cumulative?@"動画内の位置・累計":@"動画内の位置・この回",

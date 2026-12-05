@@ -59,6 +59,12 @@ const { MockAgent }=load('undici');
     headers:{Cookie}});
   assert.equal(thumb.status,200);
   assert.deepEqual(Buffer.from(await thumb.arrayBuffer()),bytes);
+  const next={...d,id:randomUUID(),started:d.started+20000};
+  assert.equal((await push(next)).status,204);
+  const joined=()=>mf.dispatchFetch('https://example.test/?range=all&video='+d.video+'&session='+d.id+'&join=1',{headers:{Cookie}});
+  assert.match(await (await joined()).text(),/2件の近い記録/);
+  assert.equal((await push({...next,id:randomUUID(),started:d.started+10000,video:"bbbbbbbbbbb"})).status,204);
+  assert.match(await (await joined()).text(),/つなげられる近い記録はありません/);
   fetchMock.assertNoPendingInterceptors();
   console.log('Cloudflare local Worker, D1, replica, dashboard and thumbnail proxy passed');
  } finally { await mf.dispose(); await fetchMock.close(); }

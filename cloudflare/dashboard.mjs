@@ -25,10 +25,13 @@ export const thumbnailPageHeaders = {
     "Content-Security-Policy": pageHeaders["Content-Security-Policy"] + "; img-src 'self'",
 };
 
-export async function readForDashboard(db, {since, video}) {
+export async function readForDashboard(db, {since, video, join}) {
     const primary = typeof db.withSession === "function" ? db.withSession("first-primary") : db;
-    const sql = `SELECT id,started,body FROM sessions WHERE started>=? ${video ? "AND video=? " : ""}
-        AND (started,id)<(?,?) ORDER BY started DESC,id DESC LIMIT 40`;
+    const adjacency = join ? `, (SELECT prev.id FROM sessions AS prev
+        WHERE (prev.started,prev.id)<(cur.started,cur.id) ORDER BY prev.started DESC,prev.id DESC LIMIT 1) AS previous_id` : "";
+    const sql = `SELECT cur.id,cur.started,cur.body${adjacency} FROM sessions AS cur WHERE cur.started>=? ${video ? "AND cur.video=? " : ""}
+        AND (cur.started,cur.id)<(?,?) ORDER BY cur.started DESC,cur.id DESC LIMIT 40`;
+    const previous = new Map();
     const sessions = [];
     let before = 4102444800001, cursor = "", chars = 0;
     for (;;) {
@@ -38,13 +41,14 @@ export async function readForDashboard(db, {since, video}) {
         for (const row of results) {
             chars += row.body.length;
             if (sessions.length >= MAX_ROWS || chars > MAX_TEXT)
-                return {sessions, partial: true};
+                return {sessions, partial: true, previous};
             sessions.push(JSON.parse(row.body));
+            if (row.previous_id) previous.set(row.id,row.previous_id);
         }
         if (results.length < 40) break;
         ({started: before, id: cursor} = results.at(-1));
     }
-    return {sessions, partial: false};
+    return {sessions, partial: false, previous};
 }
 
 // Coalesce the spans of a single forward pass before counting coverage.
@@ -153,14 +157,16 @@ export function dashboardOptions(url, now = Date.now()) {
     const video = url.searchParams.get("video") ?? "";
     const thumb = url.searchParams.get("thumbnail");
     const session = url.searchParams.get("session") ?? "";
+    const join = url.searchParams.get("join");
     const view = url.searchParams.get("view") ?? "video";
     const q = (url.searchParams.get("q") ?? "").trim();
     if (!["30","90","365","all"].includes(range) ||
         (video && (video.length !== 11 || !VIDEO_ID.test(video))) ||
         (thumb !== null && thumb !== "1") || (session && (!video || !SESSION_ID.test(session) || session.length !== 36)) ||
+        (join !== null && (join !== "1" || !session)) ||
         !views.some(([key])=>view===key) || q.length>120) return null;
     const since = range === "all" ? 0 : Math.floor((now + JST) / DAY) * DAY - JST - (Number(range)-1)*DAY;
-    return {range, video, since, thumbnail: thumb === "1", session, view, q};
+    return {range, video, since, thumbnail: thumb === "1", session, view, q, join:join==="1"};
 }
 const esc = e;
 const empty = '<p class="quiet">この期間の記録はありません。</p>';
@@ -277,11 +283,20 @@ function renderTimeline({viewed,heat,single,speedSpans,speeds},cumulative) {
 }
 
 function renderPlaybackTrajectory(events) {
-    const colours={normal:"#4a78e4",fast:"#c77b14",slow:"#7b62bf",forward:"#288444",back:"#c74483",pause:"#77808d"};
+    const colours={normal:"#4a78e4",fast:"#c77b14",slow:"#7b62bf",forward:"#288444",back:"#c74483",pause:"#77808d",gap:"var(--ink)"};
     const time=ms=>Math.floor(ms/60000)+":"+String(Math.floor(ms/1000)%60).padStart(2,"0");
     const segments=[], ticks=new Set(), pauses=[];
-    let elapsed=0, position=0;
+    let elapsed=0, position=0, previous=null, pending=false;
     for (const [kind,a,b,rate,wall] of events) {
+        if (kind==="open") { if(previous===null) previous=a; continue; }
+        if (kind==="unknown" || kind==="waiting" || kind==="gap") { pending=true; continue; }
+        if (kind==="play" || kind==="end") continue;
+        if (previous!==null && (pending || Math.abs(a-previous)>=1000)) {
+            segments.push([elapsed,previous,elapsed,a,"gap",0]);
+            position=Math.max(position,previous);
+        }
+        pending=false;
+        previous=b;
         if (kind==="watch" && wall>0) {
             segments.push([elapsed,a,elapsed+wall,b,rate===1000?"normal":rate>1000?"fast":"slow",rate]);
             elapsed+=wall;
@@ -295,13 +310,14 @@ function renderPlaybackTrajectory(events) {
         else continue;
         position=Math.max(position,a,b);
     }
+    if (pending && previous!==null) { segments.push([elapsed,previous,elapsed,previous,"gap",0]); position=Math.max(position,previous); }
     if (!segments.length)
         return '<section id="trajectory"><h2>視聴軌跡</h2><p class="quiet">この回には再生位置の移動が記録されていません。</p></section>';
     const limit=v=>{const target=Math.max(4000,v)/4;const unit=10**Math.floor(Math.log10(target));const step=unit*([1,2,2.5,5,10].find(n=>n*unit>=target)??10);return Math.ceil(Math.max(v,4000)/step)*step;};
     const xmax=limit(elapsed),ymax=limit(position);
     const x=t=> +(52+t/xmax*478).toFixed(2), y=p=> +(202-p/ymax*174).toFixed(2);
     const used=new Set(segments.map(s=>s[4]));
-    const labels={normal:"等速",fast:"倍速",slow:"低速",forward:"スキップ",back:"巻き戻し",pause:"一時停止"};
+    const labels={normal:"等速",fast:"倍速",slow:"低速",forward:"スキップ",back:"巻き戻し",pause:"一時停止",gap:"記録が途切れた／不明"};
     const grid=Array.from({length:5},(_,i)=>{
         const X=x(xmax*i/4),Y=y(ymax*i/4);
         return `<path d="M${X} 28V202M52 ${Y}H530" stroke="currentColor" opacity=".18" stroke-dasharray="3 4"/><text x="${X}" y="221" text-anchor="middle">${time(xmax*i/4)}</text><text x="45" y="${Y+4}" text-anchor="end">${time(ymax*i/4)}</text>`;
@@ -309,6 +325,10 @@ function renderPlaybackTrajectory(events) {
     const compressed=pauses.some(([,n])=>n>=10000);
     const plotted=segments.map(([a,p,b,q,k,rate])=>{
         const X=x(a),Y=y(p),xx=x(b),yy=y(q),stroke=colours[k];
+        if(k==="gap"){
+            const top=Math.min(Y,yy),bottom=Math.max(Y,yy);
+            return `<g data-gap="1"><title>この間は観測できず、停止・再生・シークの区別は不明</title><path d="M${X} ${top}V${bottom}" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-dasharray="2 4"/><circle cx="${X}" cy="${Y}" r="3" fill="var(--paper)" stroke="${stroke}"/><circle cx="${X}" cy="${yy}" r="3" fill="var(--paper)" stroke="${stroke}"/></g>`;
+        }
         if(k==="pause") {
             if(!rate) return `<circle cx="${X}" cy="${Y}" r="4" fill="${stroke}"><title>一時停止（長さ不明）</title></circle>`;
             const mid=(X+xx)/2, w=Math.min(10,(xx-X)*.8);
@@ -326,7 +346,24 @@ function renderPlaybackTrajectory(events) {
         const d=q>p?5:-5;
         return `<path d="M${X} ${Y}V${yy}" fill="none" stroke="${stroke}" stroke-width="2" stroke-dasharray="4 3"><title>${labels[k]} ${q>p?"+":""}${(q-p)/1000}秒</title></path><path d="M${X-4} ${yy+d}L${X} ${yy}l4 ${d}" fill="none" stroke="${stroke}" stroke-width="2"/>`;
     }).join("");
-    return `<section id="trajectory"><h2>視聴軌跡</h2><div class="quiet" style="display:flex;gap:.25rem .7rem;flex-wrap:wrap;margin:.5rem 0;font-size:.85rem">${Object.entries(labels).filter(([k])=>used.has(k)).map(([k,label])=>`<span><span style="color:${colours[k]}">●</span> ${label}</span>`).join("")}</div><svg role="img" aria-label="横軸は再生した時間、縦軸は動画内の位置" viewBox="0 0 548 252" style="width:100%;display:block;color-scheme:light dark;font:16px system-ui;color:var(--ink)" fill="currentColor"><text x="52" y="15">動画内の位置</text>${grid}<path d="M52 28V202H530" fill="none" stroke="currentColor" opacity=".6"/>${plotted}<text x="290" y="244" text-anchor="middle">${compressed?"表示上の経過時間（長い停止は省略）":pauses.length?"記録上の経過時間":"再生した時間（停止時間を除く）"}</text></svg><p class="quiet">${compressed?"10秒以上の停止は省略波線で、実際に記録した長さを表示します。":""}長さが分からない停止は点で表示します。</p></section>`;
+    return `<section id="trajectory"><h2>視聴軌跡</h2><div class="quiet" style="display:flex;gap:.25rem .7rem;flex-wrap:wrap;margin:.5rem 0;font-size:.85rem">${Object.entries(labels).filter(([k])=>used.has(k)).map(([k,label])=>`<span><span style="color:${colours[k]}">●</span> ${label}</span>`).join("")}</div><svg role="img" aria-label="横軸は再生した時間、縦軸は動画内の位置" viewBox="0 0 548 252" style="width:100%;display:block;color-scheme:light dark;font:16px system-ui;color:var(--ink)" fill="currentColor"><text x="52" y="15">動画内の位置</text>${grid}<path d="M52 28V202H530" fill="none" stroke="currentColor" opacity=".6"/>${plotted}<text x="290" y="244" text-anchor="middle">${compressed?"表示上の経過時間（長い停止は省略）":pauses.length?"記録上の経過時間":"再生した時間（停止時間を除く）"}</text></svg><p class="quiet">${compressed?"10秒以上の停止は省略波線で、実際に記録した長さを表示します。":""}長さが分からない停止は点で表示します。${used.has("gap")?"白抜きの点と灰色の点線は記録が不明な区間。再生時間には足していません。":""}</p></section>`;
+}
+
+// Operates only on display; saved sessions and cumulative pass counts are untouched.
+function joinedView(selected,sessions,previous) {
+    const rows=[...sessions].sort((a,b)=>a.started-b.started||a.id.localeCompare(b.id));
+    const canJoin=(a,b)=>{
+        if(!a||!b||a.video!==b.video||previous.get(b.id)!==a.id||b.started<=a.started) return false;
+        if(!a.events.some(x=>x[0]==="watch")||!b.events.some(x=>x[0]==="watch")) return false;
+        if(a.surface&&b.surface&&a.surface!==b.surface) return false;
+        const observed=a.events.reduce((sum,[kind,,,,ms])=>sum+((kind==="watch"||kind==="pause")?ms:0),0);
+        const offset=b.started-a.started-observed;
+        return offset>=0&&offset<=300000;
+    };
+    let left=rows.indexOf(selected), right=left;
+    while(right-left<7&&canJoin(rows[left-1],rows[left])) left--;
+    while(right-left<7&&canJoin(rows[right],rows[right+1])) right++;
+    return rows.slice(left,right+1);
 }
 
 const appStyles = `
@@ -359,6 +396,7 @@ function pathFor(opts, changes={}) {
         const v=k==="thumbnail"?(o[k]?"1":""):o[k];
         if (v && !(k==="view" && v==="video")) p.set(k,v);
     }
+    if(o.session&&o.join) p.set("join","1");
     return "/?"+p;
 }
 const href = (o, change) => e(pathFor(o,change));
@@ -402,9 +440,14 @@ function settings(opts){
 }
 export function renderDashboard(options, result) {
     const {range,video,since,thumbnail,session,view,q}=options;
-    const {sessions,partial}=result;
+    const {sessions,partial,previous=new Map()}=result;
     const all=summarizeDashboard(sessions,!!video);
     const selected=video&&session ? sessions.find(x=>x.video===video&&x.id===session):null;
+    const joined=selected&&options.join?joinedView(selected,sessions,previous):null;
+    const showEvents=joined && joined.length>1 ? joined.flatMap((s,i)=>i?[["gap"],...s.events]:s.events) : selected?.events;
+    const joinControl=selected ? (options.join ?
+        `<p class="quiet">${joined.length>1?`${joined.length}件の近い記録を表示中。空白の長さや実際に同じ視聴だったかは不明です。`:"つなげられる近い記録はありません。"} <a href="${href(options,{join:false})}">この記録だけに戻す</a></p>` :
+        `<p class="quiet"><a href="${href(options,{join:true})}">同じ動画の近い記録をつなぐ</a></p>`) : "";
     const showing=selected?summarizeDashboard([selected],true):all;
     const {totals,speeds,days,heat,unique,repeated}=showing;
     const dayRows=[...days].sort(([a],[b])=>b.localeCompare(a)).slice(0,31);
@@ -434,7 +477,7 @@ export function renderDashboard(options, result) {
         <nav class="scope chips" aria-label="視聴の集計範囲"><a href="${href(options,{session:""})}"${selected?"":' aria-current="page"'}>累計</a>${active?`<a href="${href(options,{session:active.id})}"${selected?' aria-current="page"':""}>1回ごと</a>`:""}</nav>
         ${session&&!selected?'<p class="warning" role="status">指定した視聴回は、この期間にはありません。累計を表示しています。</p>':""}
         <p class="description"><strong>${selected?"この回の実再生":"実再生"} ${duration(totals.wall)}</strong> ${selected?`<span class="quiet">${clock(selected.started)} · ${surfaceLabel(selected.surface)}</span>`:`<span class="quiet"> · ${sessions.length}セッション</span>`}</p>
-        ${sessionForm}${selected ? renderPlaybackTrajectory(selected.events) : renderTimeline(showing,true)}
+        ${sessionForm}${joinControl}${selected ? renderPlaybackTrajectory(showEvents) : renderTimeline(showing,true)}
         ${heat.length?section("繰り返し見た区間",table(["動画内の範囲","再生回数"],heat.slice(0,150).map(([a,b,n])=>[`${mediaTime(a)} → ${mediaTime(b)}`,n])),"巻き戻しや別の視聴回で見直した範囲。速度を切り替えただけの重なりは数えません。"):""}
         ${seeks.length?section("スキップ・巻き戻し",table(["移動前 → 移動後","種類"],seeks.slice(0,100).map(([,a,b])=>[`${mediaTime(a)} → ${mediaTime(b)}`,a>b?"巻き戻し":"スキップ"]))):""}
         ${summaries}<div class="grid">${card("重複なしの視聴範囲",duration(unique))}${card("2回以上見た範囲",duration(repeated))}</div></details></article>`;

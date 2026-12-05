@@ -574,6 +574,13 @@ static void WLStartPause(long long pos) {
     WLEvent(@"pause",pos,pos,0,0);
     if (WLEvents.count>index) WLPauseEvent=(NSInteger)index;
 }
+static void WLMarkObservationGap() {
+    if (WLCurrent && WLHasLast && WLEvents.count && ![WLEvents.lastObject[0] isEqual:@"unknown"]) {
+        WLFinishPause();
+        WLEvent(@"unknown",WLLast.pos,WLLast.pos,0,0);
+    }
+    WLHasLast=NO; WLState=nil;
+}
 static void WLCheckpoint() {
     if (!WLCurrent || WLSaved) return;
     WLLastSave = WLNow();
@@ -640,9 +647,7 @@ static void WLTick() {
         long long pos = WLPosition(player), now = WLNow();
         double ad = WLNumber(player,@"isPlayingAd");
         if (ad==1 || pos<0) {
-            WLFinishPause();
-            WLHasLast=NO;
-            WLState=nil;
+            WLMarkObservationGap();
         } else {
             if ((!WLTitle || !WLChannel) && now >= WLNextMetadata && now <= WLMetadataUntil) {
                 WLNextMetadata = now+1000;
@@ -666,6 +671,7 @@ static void WLTick() {
                 Sample cur = {now,pos,WLRate(player,0),nativeState==3};
                 const BOOL isPause=[state isEqualToString:@"pause"];
                 const BOOL wasPause=[WLState isEqualToString:@"pause"];
+                if (WLHasLast && now-WLLast.t>1100) WLMarkObservationGap();
                 Interval i=WLHasLast ? classify(WLLast,cur) : Interval{Nothing,0};
                 if (WLPauseEvent>=0) {
                     if (WLHasLast && (isPause || cur.playing)) {
@@ -699,7 +705,7 @@ static void WLStartTimer() {
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
                 (void)n;
                 if (!WLToken.length) return;
-                WLFinishPause(); WLCheckpoint(); WLHasLast=NO; WLState=nil;
+                WLMarkObservationGap(); WLCheckpoint();
                 UIApplication *app = UIApplication.sharedApplication;
                 __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
                 void (^finish)(void) = ^{
@@ -729,7 +735,7 @@ void WLActivate(id player, NSString *video, id videoInfo, id playbackData, WLCac
     WLInit();
     if (!WLToken.length) return;
     // Ads may trigger their own activation. Do not replace the content session with one.
-    if (WLNumber(player,@"isPlayingAd")==1) { WLFinishPause(); WLHasLast=NO; WLState=nil; return; }
+    if (WLNumber(player,@"isPlayingAd")==1) { WLMarkObservationGap(); return; }
     if (!WLMatches(video,@"\\A[A-Za-z0-9_-]{11}\\z")) return;
     WLStartTimer();
     WLResponseCache=cachedResponse;
