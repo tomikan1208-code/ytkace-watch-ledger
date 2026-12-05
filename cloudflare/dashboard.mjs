@@ -123,14 +123,19 @@ export function summarizeDashboard(sessions, detail) {
         edges.sort((a,b) => b.count - a.count || (b.count / b.n) - (a.count / a.n));
     }
     let prev, count = 0, unique = 0, repeated = 0;
-    const heat = [], viewed = [];
+    const heat = [], viewed = [], single = [];
     for (const [point, delta] of [...events.entries()].sort((a,b) => a[0]-b[0])) {
         if (count > 0) {
             unique += point-prev;
             const lastView = viewed.at(-1);
             if (lastView && lastView[1] === prev) lastView[1] = point;
             else viewed.push([prev,point]);
-            if (count >= 2) {
+            if (count === 1 && point > prev) {
+                const last = single.at(-1);
+                if (last && last[1] === prev) last[1] = point;
+                else single.push([prev,point]);
+            }
+            if (count >= 2 && point > prev) {
                 repeated += point-prev;
                 const last = heat.at(-1);
                 if (last && last[1] === prev && last[2] === count) last[1] = point;
@@ -140,7 +145,7 @@ export function summarizeDashboard(sessions, detail) {
         prev = point; count += delta;
     }
     for (const [rate,spans] of speedSpans) speedSpans.set(rate, mergedSpans(spans));
-    return {totals, videos, speeds, days, edges, repeats, heat, unique, repeated, metadata, viewed, speedSpans};
+    return {totals, videos, speeds, days, edges, repeats, heat, unique, repeated, metadata, viewed, single, speedSpans};
 }
 
 export function dashboardOptions(url, now = Date.now()) {
@@ -182,6 +187,7 @@ const timelineCss = `
 .timeline-axis-title{text-align:right;font-size:.76rem;color:var(--ink);margin:.28rem 0 .65rem}.timeline .quiet{font-size:.84rem}
 .timeline details{border-top:1px solid var(--line);padding-top:.75rem}.timeline summary{font-weight:650}
 .legend{display:flex;flex-wrap:wrap;gap:.4rem .8rem;margin-left:4.75rem;color:var(--ink);font-size:.8rem}
+.repeat-note{margin-left:4.75rem!important}
 .legend span::before{content:"";display:inline-block;width:.68rem;height:.68rem;border-radius:.18rem;background:var(--swatch);margin-right:.26rem}
 `;
 const section = (title, body, note = "", id = "") => `<section${id ? ` id="${id}"` : ""}><h2>${e(title)}</h2>${note ? `<p class="quiet">${e(note)}</p>` : ""}${body}</section>`;
@@ -217,9 +223,19 @@ function timelineRow(label, spans, end, colour) {
     const bars = c.spans.map(([a,b]) => `M${x(a)} 0H${x(b)}V12H${x(a)}Z`).join("");
     return `<div class="timeline-row"><span class="timeline-label">${e(label)}</span><svg aria-hidden="true" viewBox="0 0 1000 12" preserveAspectRatio="none"><path fill="${colour}" d="${bars}"/></svg></div>`;
 }
-const repeatColours = ["#008689","#1967d2","#8860c7"];
+const repeatColours = ["#008689","#1967d2"];
+const repeatColour = (count,max) => {
+    if (max < 4) return repeatColours[count-2];
+    const from = [236,239,247], to = [88,36,177], t = count/max;
+    return "rgb(" + from.map((v,i)=>(v+(to[i]-v)*t).toFixed(4)).join(",") + ")";
+};
+function repeatLegend(max) {
+    if (max < 4) return [2,3].filter(n=>n<=max);
+    if (max <= 5) return Array.from({length:max+1},(_,i)=>i);
+    return [0,1,Math.round(max/2),max];
+}
 const speedColour = rate => rate>=2000?"#d63b4b":rate>1000?"#d76d2e":rate<1000?"#527abf":"#797d85";
-function renderTimeline({viewed,heat,speedSpans,speeds}) {
+function renderTimeline({viewed,heat,single,speedSpans,speeds},cumulative) {
     const end = viewed.at(-1)?.[1];
     if (!end) return section("動画内の再生タイムライン",empty,"","timeline");
     const rates = [...speedSpans.keys()];
@@ -227,11 +243,21 @@ function renderTimeline({viewed,heat,speedSpans,speeds}) {
         ? [...new Set([...(rates.includes(2000) ? [2000] : []),
             ...rates.sort((a,b) => speeds.get(b)-speeds.get(a)).slice(0,9)])].sort((a,b) => a-b)
         : rates.sort((a,b) => a-b);
-    const repeatSpans = repeatColours.map((_,i)=>mergedSpans(heat.filter(x=>Math.min(x[2]-2,2)===i).map(([a,b])=>[a,b])));
-    const approximate = repeatSpans.some(x=>x.length>180) || shownRates.some(rate=>speedSpans.get(rate).length>180);
+    const max = heat.reduce((n,span)=>Math.max(n,span[2]),0);
+    const dynamic = max >= 4;
+    const byCount = new Map();
+    if (dynamic && single.length) byCount.set(1,single);
+    for (const [a,b,count] of heat) {
+        if (!byCount.has(count)) byCount.set(count,[]);
+        byCount.get(count).push([a,b]);
+    }
+    const approximate = shownRates.some(rate=>speedSpans.get(rate).length>180);
     const x = n => (Math.min(end,n)/end*1000).toFixed(5);
-    const repeatRow = !heat.length ? "" : `<div class="timeline-row"><span class="timeline-label">見直し</span><svg aria-hidden="true" viewBox="0 0 1000 12" preserveAspectRatio="none">${repeatSpans.map((spans,i)=>`<path fill="${repeatColours[i]}" d="${chartSpans(spans,end).spans.map(([a,b])=>`M${x(a)} 0H${x(b)}V12H${x(a)}Z`).join("")}"/>`).join("")}</svg></div>
-        <div class="legend">${["2回","3回","4回以上"].map((n,i)=>`<span style="--swatch:${repeatColours[i]}">${n}</span>`).join("")}</div>`;
+    const paths = Array.from(byCount,([count,spans])=>
+        `<path data-count="${count}" fill="${repeatColour(count,max)}" d="${spans.map(([a,b])=>`M${x(a)} 0H${x(b)}V12H${x(a)}Z`).join("")}"><title>${count}回</title></path>`).join("");
+    const repeatRow = !max ? "" : `<div class="timeline-row"><span class="timeline-label">${dynamic ? "再生回数" : "見直し"}</span><svg role="img" aria-label="${dynamic ? `再生回数、0回から最多${max}回` : "繰り返し再生した区間"}" viewBox="0 0 1000 12" preserveAspectRatio="none">${dynamic ? `<path data-count="0" fill="${repeatColour(0,max)}" d="M0 0H1000V12H0Z"><title>0回</title></path>` : ""}${paths}</svg></div>
+        <div class="legend">${repeatLegend(max).map(n=>`<span style="--swatch:${repeatColour(n,max)}">${n}回</span>`).join("")}</div>
+        ${dynamic ? `<p class="quiet repeat-note">${cumulative ? "この動画の表示中の履歴" : "この視聴回"}で最多${max}回。色は1回ごとに変わります。</p>` : ""}`;
     const exactRates = shownRates.slice().sort((a,b) => Number(b===2000)-Number(a===2000) || a-b);
     const details = exactRates.map(rate => {
         const spans = speedSpans.get(rate);
@@ -353,7 +379,7 @@ export function renderDashboard(options, result) {
         <nav class="scope chips" aria-label="視聴の集計範囲"><a href="${href(options,{session:""})}"${selected?"":' aria-current="page"'}>累計</a>${active?`<a href="${href(options,{session:active.id})}"${selected?' aria-current="page"':""}>1回ごと</a>`:""}</nav>
         ${session&&!selected?'<p class="warning" role="status">指定した視聴回は、この期間にはありません。累計を表示しています。</p>':""}
         <p class="description"><strong>${selected?"この回の実再生":"実再生"} ${duration(totals.wall)}</strong> ${selected?`<span class="quiet">${clock(selected.started)} · ${surfaceLabel(selected.surface)}</span>`:`<span class="quiet"> · ${sessions.length}セッション</span>`}</p>
-        ${sessionForm}${renderTimeline(showing)}
+        ${sessionForm}${renderTimeline(showing,!selected)}
         ${heat.length?section("繰り返し見た区間",table(["動画内の範囲","再生回数"],heat.slice(0,150).map(([a,b,n])=>[`${mediaTime(a)} → ${mediaTime(b)}`,n])),"巻き戻しや別の視聴回で見直した範囲。速度を切り替えただけの重なりは数えません。"):""}
         ${seeks.length?section("スキップ・巻き戻し",table(["移動前 → 移動後","種類"],seeks.slice(0,100).map(([,a,b])=>[`${mediaTime(a)} → ${mediaTime(b)}`,a>b?"巻き戻し":"スキップ"]))):""}
         ${summaries}<div class="grid">${card("重複なしの視聴範囲",duration(unique))}${card("2回以上見た範囲",duration(repeated))}</div></details></article>`;

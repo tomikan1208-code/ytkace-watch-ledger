@@ -32,7 +32,8 @@ test("video detail preserves settings; cumulative and exact session use separate
  assert.match(hidden,/action="\/logout" method="post"/);
  assert.match(hidden,/実再生 16秒/);
  assert.match(hidden,/aria-current="page">累計/);
- assert.match(hidden,/>2回<.*>3回<.*>4回以上</s);
+ assert.match(hidden,/>2回<.*>3回</s);
+ assert.doesNotMatch(hidden,/4回以上|data-count="0"/);
  assert.doesNotMatch(hidden,/<img /);
  const exact=draw("/?range=all&video="+a.video+"&session="+b.id+"&thumbnail=1");
  assert.match(exact,/name="thumbnail" value="1"/);
@@ -49,4 +50,23 @@ test("untrusted inputs are bounded and cannot select a session without a video",
  assert.equal(options("/?video="+a.video+"&session=<img>"),null);
  assert.equal(options("/?view=unrecognized"),null);
  assert.equal(options("/?q="+("x".repeat(121))),null);
+});
+
+test("each cumulative video scales exact source intervals from zero to its own maximum",()=>{
+ const make=(video,n)=>Array.from({length:n},(_,i)=>({...a,video,id:`${video}-${i}`,started:date+i*60_000,
+  events:[["open",0,0,0,0],["watch",1000+i*1000,1000+n*1000,1000,(n-i)*1000]]}));
+ const sessions=[...make(a.video,7),...make("ccccccccccc",4)];
+ const html=video=>renderDashboard(dashboardOptions(new URL("/?range=all&video="+video,"https://example.test")),{sessions:sessions.filter(s=>s.video===video),partial:false});
+ const get=(page,n)=>page.match(new RegExp('data-count="'+n+'" fill="rgb\\(([^)]+)\\)" d="([^"]+)"'));
+ const seven=html(a.video), four=html("ccccccccccc");
+ assert.match(seven,/最多7回/); assert.match(four,/最多4回/);
+ for(let i=0;i<=7;i++) assert.ok(get(seven,i),`missing ${i}`);
+ assert.equal(new Set(Array.from({length:8},(_,i)=>get(seven,i)[1])).size,8);
+ assert.equal(get(seven,7)[1],get(four,4)[1]);
+ assert.notEqual(get(seven,4)[1],get(four,4)[1]);
+ assert.equal(get(seven,4)[2],"M500.00000 0H625.00000V12H500.00000Z");
+ assert.equal(get(seven,5)[2],"M625.00000 0H750.00000V12H625.00000Z");
+ const amplitudes=Array.from({length:8},(_,i)=>Number(get(seven,i)[1].split(",")[0]));
+ for(let i=1;i<amplitudes.length;i++) assert.ok(Math.abs(amplitudes[i]-amplitudes[i-1]+148/7)<0.0002);
+ assert.doesNotMatch(seven,/4回以上/);
 });

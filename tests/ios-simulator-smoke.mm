@@ -186,11 +186,23 @@ static BOOL smokeText(UIView *root, NSString *text) {
             }
             [WLQueue removeObjectForKey:pending[@"id"]];
             require([WLThumbURL(@"aqz-KE-bpKQ").host isEqual:@"i.ytimg.com"] && WLThumbURL(@"../not-safe")==nil,@"thumbnail origin validation failed");
-            NSArray *overlap=WLHistoryRepeats(@[sample]);
+            NSArray *overlap=[WLHistoryPlayCounts(@[sample]) filteredArrayUsingPredicate:
+                [NSPredicate predicateWithBlock:^BOOL(id span,__unused NSDictionary *bindings){
+                    return [span[3] longLongValue]>=2;
+                }]];
             require(overlap.count==1 && [overlap[0][1] longLongValue]==85000 &&
                 [overlap[0][2] longLongValue]==130000 && [overlap[0][3] intValue]==2,@"rewind overlap counted incorrectly");
             NSDictionary *jitter=@{@"events":@[@[@"watch",@0,@5000,@1000,@5000],@[@"watch",@4800,@9000,@1000,@4200]]};
-            require(WLHistoryRepeats(@[jitter]).count==0,@"same pass jitter counted as a rewatch");
+            NSArray *singlePass=WLHistoryPlayCounts(@[jitter]);
+            require(singlePass.count==1 && [singlePass[0][3] intValue]==1,@"same pass jitter counted as a rewatch");
+            NSMutableArray *scaled=[NSMutableArray new];
+            for (long long i=0;i<7;i++) [scaled addObject:@{@"events":@[
+                @[@"watch",@(1000+i*1000),@8000,@1000,@(7000-i*1000)]]}];
+            NSArray *counted=WLHistoryPlayCounts(scaled);
+            require(counted.count==7 && [counted[3][3] intValue]==4 && [counted[6][3] intValue]==7
+                && ![WLHistoryRepeatColor(4,7) isEqual:WLHistoryRepeatColor(5,7)]
+                && ![WLHistoryRepeatColor(4,7) isEqual:WLHistoryRepeatColor(4,4)],
+                @"repeat colours must use an exact count and a video-dependent maximum");
             NSDictionary *prior=@{@"id":@"92c1547c-0c9d-488e-b314-4b73df2b62d9",
                 @"video":sample[@"video"],@"started":@(now-28800000),@"revision":@1,
                 @"events":@[@[@"watch",@5000,@15000,@1000,@10000]]};
