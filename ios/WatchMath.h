@@ -7,6 +7,11 @@ namespace watchledger {
 enum Kind { Nothing, Watch, Seek };
 struct Sample { long long t, pos; int rate; bool playing; };
 struct Interval { Kind kind; long long wall; };
+// Do not impute time while the app was suspended or the player was not observed.
+inline long long measuredPauseStep(const Sample &previous, const Sample &current, bool confirmedPaused) {
+    const auto dt=current.t-previous.t;
+    return confirmedPaused && !previous.playing && dt>0 && dt<=1100 ? dt : 0;
+}
 inline Interval classify(const Sample &a, const Sample &b) {
     const auto dt = b.t - a.t;
     const auto dp = b.pos - a.pos;

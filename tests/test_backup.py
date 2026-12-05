@@ -9,6 +9,12 @@ from cloudflare.backup import pull, restore, save_atomic, origin, session_key, v
 B="https://example.test"
 A={"started":1796230800000,"id":"00000000-0000-0000-0000-000000000001","video":"aaaaaaaaaaa","revision":1,"events":[["open",0,0,0,0]]}
 class BackupTest(unittest.TestCase):
+    def test_pause_durations_keep_existing_tuple_shape(self):
+        d={**A, "events":[A["events"][0],["pause",0,0,0,192340]]}
+        self.assertEqual(session_key(d),(A["started"],A["id"]))
+        with self.assertRaises(ValueError):
+            session_key({**A, "events":[A["events"][0],["seek",0,1,0,192340]]})
+
     def test_atomic_on_failure_then_merge_and_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest=Path(tmp)/"b.json"
