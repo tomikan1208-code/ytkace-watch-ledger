@@ -166,6 +166,7 @@ static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
     if (plot.size.width<30 || plot.size.height<35) return;
     NSMutableArray<NSArray *> *lines=[NSMutableArray new];
     long long elapsed=0, end=0;
+    BOOL timedPause=NO, compressedPause=NO;
     for (id raw in self.events) {
         if (![raw isKindOfClass:NSArray.class] || [raw count]!=5) continue;
         NSArray *e=raw;
@@ -178,8 +179,10 @@ static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
         else if ([e[0] isEqual:@"seek"] && a!=b) kind=b>a?2:3;
         else if ([e[0] isEqual:@"pause"]) kind=4;
         if (!kind) continue;
-        long long next=elapsed+(kind==1?wall:0);
-        [lines addObject:@[@(elapsed),@(a),@(next),@(b),@(kind),@(rate)]];
+        long long next=elapsed+(kind==1?wall:kind==4?std::min(10000LL,std::max(0LL,wall)):0);
+        if (kind==4 && wall>0) timedPause=YES;
+        if (kind==4 && wall>=10000) compressedPause=YES;
+        [lines addObject:@[@(elapsed),@(a),@(next),@(b),@(kind),@(rate),@(wall)]];
         elapsed=next; end=MAX(end,MAX(a,b));
     }
     if (!lines.count) return;
@@ -208,7 +211,8 @@ static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
         caption(stamp(xmax*i/4),X,y(0)+4,muted,YES);
         caption(stamp(ymax*i/4),CGRectGetMinX(plot)/2,Y-6,muted,YES);
     }
-    caption(@"再生した時間（停止時間を除く）",CGRectGetMidX(plot),y(0)+20,muted,YES);
+    caption(compressedPause?@"表示上の経過時間（長い停止は省略）":timedPause?@"記録上の経過時間":@"再生した時間（停止時間を除く）",
+        CGRectGetMidX(plot),y(0)+20,muted,YES);
     for (NSArray *e in lines) {
         CGFloat X=x([e[0] doubleValue]),Y=y([e[1] doubleValue]);
         CGFloat U=x([e[2] doubleValue]),V=y([e[3] doubleValue]);
@@ -217,8 +221,22 @@ static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
             kind==4?UIColor.systemGrayColor:rate==1000?UIColor.systemBlueColor:
             rate>1000?UIColor.systemOrangeColor:UIColor.systemPurpleColor;
         if (kind==4) {
-            [color setFill];
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(X-3,Y-3,6,6)] fill];
+            long long wall=[e[6] longLongValue];
+            if (wall<=0) {
+                [color setFill];
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(X-3,Y-3,6,6)] fill];
+            } else {
+                UIBezierPath *pause=[UIBezierPath bezierPath]; pause.lineWidth=2;
+                [pause moveToPoint:CGPointMake(X,Y)];
+                if (wall>=10000) {
+                    CGFloat mid=(X+U)/2, w=MIN(8,(U-X)*.8);
+                    [pause addLineToPoint:CGPointMake(mid-w/2,Y)];
+                    [pause addQuadCurveToPoint:CGPointMake(mid,Y) controlPoint:CGPointMake(mid-w/4,Y-6)];
+                    [pause addQuadCurveToPoint:CGPointMake(mid+w/2,Y) controlPoint:CGPointMake(mid+w/4,Y+6)];
+                    caption(stamp(wall),mid,Y<CGRectGetMinY(plot)+15?Y+7:Y-15,color,YES);
+                }
+                [pause addLineToPoint:CGPointMake(U,Y)]; [color setStroke]; [pause stroke];
+            }
             continue;
         }
         UIBezierPath *line=[UIBezierPath bezierPath];
@@ -622,7 +640,7 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
         }
         if (!cumulative) {
             line(@"視聴軌跡",UIFontTextStyleHeadline,UIColor.labelColor);
-            line(@"青：等速　橙：倍速　紫：低速　緑：スキップ　桃：巻き戻し　灰点：一時停止",
+            line(@"青：等速　橙：倍速　紫：低速　緑：スキップ　桃：巻き戻し　灰：一時停止",
                 UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
             WLPlaybackTrajectory *graph=[WLPlaybackTrajectory new];
             graph.backgroundColor=UIColor.clearColor; graph.opaque=NO; graph.contentMode=UIViewContentModeRedraw;
@@ -631,7 +649,7 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
             graph.accessibilityLabel=@"視聴軌跡。横軸は再生した時間、縦軸は動画内の位置。";
             [graph.heightAnchor constraintEqualToConstant:222].active=YES;
             [content addArrangedSubview:graph];
-            line(@"停止時間の長さは今のログにはないため、一時停止は点で表示します。",
+            line(@"10秒以上の停止は波線で省略します。長さが不明な停止は点で表示します。",
                 UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
         } else {
             line(cumulative?@"動画内の位置・累計":@"動画内の位置・この回",

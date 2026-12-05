@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import replica from "./replica_helpers.cjs";
-import worker from '../cloudflare/worker.mjs';
+import worker, {valid} from '../cloudflare/worker.mjs';
 
 function setUp() {
   const sql=new DatabaseSync(':memory:');
@@ -281,4 +281,13 @@ test('playback surface survives sync and backup without rewriting legacy records
     const html=await (await c.fetch('/?range=all&video=aaaaaaaaaaa&session='+row.id)).text();
     assert.ok(html.includes(' · '+label+'</span>'));
   }
+});
+
+test("timed pauses remain five-field events without accepting durations on seeks or other states",()=>{
+ const d={id:"00000000-0000-0000-0000-000000000001",video:"aaaaaaaaaaa",started:1796230800000,revision:2,
+  events:[["open",0,0,0,0],["pause",0,0,0,192340],["seek",0,1000,0,0],["end",1000,1000,0,0]]};
+ assert.ok(valid(d));
+ assert.ok(valid({...d,events:[d.events[0],["pause",0,0,0,0]]}));
+ for(const malformed of [["pause",0,1,0,100],["pause",0,0,1000,100],["pause",0,0,0,86400001],
+  ["seek",0,1,0,100],["play",0,0,0,100]]) assert.equal(valid({...d,events:[d.events[0],malformed]}),false);
 });
