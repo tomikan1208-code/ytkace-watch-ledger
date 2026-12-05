@@ -199,6 +199,11 @@ static BOOL smokeText(UIView *root, NSString *text) {
             for (long long i=0;i<7;i++) [scaled addObject:@{@"events":@[
                 @[@"watch",@(1000+i*1000),@8000,@1000,@(7000-i*1000)]]}];
             NSArray *counted=WLHistoryPlayCounts(scaled);
+            CGFloat h4=0,h5=0,s4=0,s5=0,v4=0,v5=0;
+            require([WLHistoryRepeatColor(4,7) getHue:&h4 saturation:&s4 brightness:&v4 alpha:nullptr]
+                && [WLHistoryRepeatColor(5,7) getHue:&h5 saturation:&s5 brightness:&v5 alpha:nullptr]
+                && fabs(fmod(h4-h5+1.0,1.0)-1.0/7)<0.0001
+                && fabs(s4-s5)<0.0001 && fabs(v4-v5)<0.0001,@"replay hues must be equally spaced on the wheel");
             require(counted.count==7 && [counted[3][3] intValue]==4 && [counted[6][3] intValue]==7
                 && ![WLHistoryRepeatColor(4,7) isEqual:WLHistoryRepeatColor(5,7)]
                 && ![WLHistoryRepeatColor(4,7) isEqual:WLHistoryRepeatColor(4,4)],
