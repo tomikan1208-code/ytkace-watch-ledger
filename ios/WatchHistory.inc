@@ -155,6 +155,90 @@ static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
     if (count==3) return UIColor.systemBlueColor;
     return UIColor.systemTealColor;
 }
+@interface WLPlaybackTrajectory : UIView
+@property(nonatomic,copy) NSArray<NSArray *> *events;
+@end
+@implementation WLPlaybackTrajectory
+- (void)drawRect:(CGRect)rect {
+    (void)rect;
+    CGRect plot=CGRectInset(self.bounds,8,0);
+    plot.origin.x+=40; plot.size.width-=47; plot.origin.y=23; plot.size.height-=58;
+    if (plot.size.width<30 || plot.size.height<35) return;
+    NSMutableArray<NSArray *> *lines=[NSMutableArray new];
+    long long elapsed=0, end=0;
+    for (id raw in self.events) {
+        if (![raw isKindOfClass:NSArray.class] || [raw count]!=5) continue;
+        NSArray *e=raw;
+        if (![e[1] isKindOfClass:NSNumber.class] || ![e[2] isKindOfClass:NSNumber.class] ||
+            ![e[3] isKindOfClass:NSNumber.class] || ![e[4] isKindOfClass:NSNumber.class]) continue;
+        long long a=[e[1] longLongValue], b=[e[2] longLongValue], wall=[e[4] longLongValue];
+        int rate=[e[3] intValue], kind=0;
+        if (a<0 || b<0 || a>604800000 || b>604800000) continue;
+        if ([e[0] isEqual:@"watch"] && wall>0 && wall<=86400000 && rate>0) kind=1;
+        else if ([e[0] isEqual:@"seek"] && a!=b) kind=b>a?2:3;
+        else if ([e[0] isEqual:@"pause"]) kind=4;
+        if (!kind) continue;
+        long long next=elapsed+(kind==1?wall:0);
+        [lines addObject:@[@(elapsed),@(a),@(next),@(b),@(kind),@(rate)]];
+        elapsed=next; end=MAX(end,MAX(a,b));
+    }
+    if (!lines.count) return;
+    auto nice=[](long long v) -> CGFloat {
+        CGFloat base=ceil(MAX(4000LL,v)/4000.0)*4000.0;
+        return base;
+    };
+    CGFloat xmax=nice(elapsed),ymax=nice(end);
+    auto x=[&](CGFloat t){return CGRectGetMinX(plot)+t/xmax*CGRectGetWidth(plot);};
+    auto y=[&](CGFloat p){return CGRectGetMaxY(plot)-p/ymax*CGRectGetHeight(plot);};
+    auto stamp=[](long long n){return [NSString stringWithFormat:@"%lld:%02lld",n/60000,n/1000%60];};
+    auto caption=[](NSString *text,CGFloat a,CGFloat b,UIColor *tone,BOOL centered){
+        NSDictionary *attrs=@{NSFontAttributeName:[UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular],
+            NSForegroundColorAttributeName:tone};
+        CGFloat width=[text sizeWithAttributes:attrs].width;
+        [text drawAtPoint:CGPointMake(centered?a-width/2:a,b) withAttributes:attrs];
+    };
+    UIColor *muted=UIColor.secondaryLabelColor;
+    caption(@"動画内の位置",x(0),2,muted,NO);
+    for (int i=0;i<=4;++i) {
+        CGFloat X=x(xmax*i/4),Y=y(ymax*i/4);
+        UIBezierPath *grid=[UIBezierPath bezierPath];
+        [grid moveToPoint:CGPointMake(X,y(0))]; [grid addLineToPoint:CGPointMake(X,y(ymax))];
+        [grid moveToPoint:CGPointMake(x(0),Y)]; [grid addLineToPoint:CGPointMake(x(xmax),Y)];
+        [UIColor.separatorColor setStroke]; grid.lineWidth=.6; [grid stroke];
+        caption(stamp(xmax*i/4),X,y(0)+4,muted,YES);
+        caption(stamp(ymax*i/4),CGRectGetMinX(plot)/2,Y-6,muted,YES);
+    }
+    caption(@"再生した時間（停止時間を除く）",CGRectGetMidX(plot),y(0)+20,muted,YES);
+    for (NSArray *e in lines) {
+        CGFloat X=x([e[0] doubleValue]),Y=y([e[1] doubleValue]);
+        CGFloat U=x([e[2] doubleValue]),V=y([e[3] doubleValue]);
+        int kind=[e[4] intValue],rate=[e[5] intValue];
+        UIColor *color=kind==2?UIColor.systemGreenColor:kind==3?UIColor.systemPinkColor:
+            kind==4?UIColor.systemGrayColor:rate==1000?UIColor.systemBlueColor:
+            rate>1000?UIColor.systemOrangeColor:UIColor.systemPurpleColor;
+        if (kind==4) {
+            [color setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(X-3,Y-3,6,6)] fill];
+            continue;
+        }
+        UIBezierPath *line=[UIBezierPath bezierPath];
+        [line moveToPoint:CGPointMake(X,Y)]; [line addLineToPoint:CGPointMake(U,V)];
+        line.lineCapStyle=kCGLineCapRound; line.lineWidth=kind==1?2.6:1.5;
+        if (kind!=1) { CGFloat dash[]={3,3}; [line setLineDash:dash count:2 phase:0]; }
+        [color setStroke]; [line stroke];
+        if (kind==1 && U-X>=24) {
+            caption([NSString stringWithFormat:@"%g×",rate/1000.0],(X+U)/2,(Y+V)/2-13,color,YES);
+        } else if (kind==2 || kind==3) {
+            CGFloat tail=kind==2?4:-4;
+            UIBezierPath *arrow=[UIBezierPath bezierPath];
+            [arrow moveToPoint:CGPointMake(U-3,V+tail)]; [arrow addLineToPoint:CGPointMake(U,V)];
+            [arrow addLineToPoint:CGPointMake(U+3,V+tail)];
+            arrow.lineWidth=1.5; [arrow stroke];
+        }
+    }
+}
+@end
+
 @interface WLHistoryTrack : UIView
 @property(nonatomic,copy) NSArray<NSArray *> *segments;
 @property(nonatomic) long long axisMax;
@@ -536,55 +620,70 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
             if (!lanes[key]) lanes[key]=[NSMutableArray new];
             [lanes[key] addObject:e];
         }
-        line(cumulative?@"動画内の位置・累計":@"動画内の位置・この回",
-            UIFontTextStyleHeadline,UIColor.labelColor);
-        NSArray *plays=WLHistoryPlayCounts(graphRows);
-        NSMutableArray *repeat=[NSMutableArray new];
-        long long maxRepeat=0;
-        for (NSArray *span in plays) {
-            long long n=[span[3] longLongValue];
-            maxRepeat=MAX(maxRepeat,n);
-            if (n>=2) [repeat addObject:span];
-        }
-        if (repeat.count) {
-            BOOL dynamic=maxRepeat>=4;
-            WLHistoryLane(content,dynamic?@"再生回数":@"見直し",dynamic?plays:repeat,end,nil,maxRepeat);
-            UIStackView *key=[UIStackView new]; key.spacing=12;
-            NSArray<NSNumber *> *ticks=dynamic ? @[@0,@1,@((maxRepeat+1)/2),@(maxRepeat)] :
-                (maxRepeat==3 ? @[@2,@3] : @[@2]);
-            for (NSNumber *tick in ticks) {
-                long long n=tick.longLongValue;
-                NSString *labelText=[NSString stringWithFormat:@"%lld回",n];
-                UIStackView *entry=[UIStackView new]; entry.spacing=5; entry.alignment=UIStackViewAlignmentCenter;
-                UIView *swatch=[UIView new]; swatch.backgroundColor=WLHistoryRepeatColor(n,maxRepeat);
-                swatch.layer.cornerRadius=2;
-                [swatch.widthAnchor constraintEqualToConstant:10].active=YES;
-                [swatch.heightAnchor constraintEqualToConstant:10].active=YES;
-                UILabel *label=[UILabel new]; label.text=labelText; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-                label.textColor=UIColor.secondaryLabelColor;
-                [entry addArrangedSubview:swatch]; [entry addArrangedSubview:label]; [key addArrangedSubview:entry];
-            }
-            [key addArrangedSubview:[UIView new]];
-            [content addArrangedSubview:key];
-            if (dynamic) line([NSString stringWithFormat:@"最多%lld回。色相は1回ごとに変わります。",maxRepeat],
+        if (!cumulative) {
+            line(@"視聴軌跡",UIFontTextStyleHeadline,UIColor.labelColor);
+            line(@"青：等速　橙：倍速　紫：低速　緑：スキップ　桃：巻き戻し　灰点：一時停止",
                 UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
-        }
-        for (NSNumber *rate in [lanes.allKeys sortedArrayUsingSelector:@selector(compare:)])
-            WLHistoryLane(content,[NSString stringWithFormat:@"%g×",rate.doubleValue/1000.0],lanes[rate],end,WLHistoryRate(rate.intValue),0);
-        UIStackView *axis=[UIStackView new]; axis.distribution=UIStackViewDistributionEqualSpacing;
-        for (NSString *time in @[@"0秒",WLHistoryTime(end/2),WLHistoryTime(end)]) {
-            UILabel *label=[UILabel new]; label.text=time; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-            label.textColor=UIColor.secondaryLabelColor; [axis addArrangedSubview:label];
-        }
-        UIStackView *inset=[UIStackView new]; UIView *spacer=[UIView new]; [spacer.widthAnchor constraintEqualToConstant:76].active=YES;
-        [inset addArrangedSubview:spacer]; [inset addArrangedSubview:axis]; [content addArrangedSubview:inset];
-        line(@"横軸は動画内の位置です。右端は記録がある位置まで。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
-        NSUInteger repeatsShown=0;
-        for (NSArray *span in repeat) {
-            if (repeatsShown++>=8) { line(@"残りの見直し区間は省略しています。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor); break; }
-            line([NSString stringWithFormat:@"%@ 〜 %@  ·  %@回",
-                WLHistoryTime([span[1] longLongValue]),WLHistoryTime([span[2] longLongValue]),span[3]],
-                UIFontTextStyleSubheadline,UIColor.labelColor);
+            WLPlaybackTrajectory *graph=[WLPlaybackTrajectory new];
+            graph.backgroundColor=UIColor.clearColor; graph.opaque=NO; graph.contentMode=UIViewContentModeRedraw;
+            graph.events=row[@"events"]; graph.accessibilityIdentifier=@"WatchLedgerTrajectory";
+            graph.isAccessibilityElement=YES; graph.accessibilityTraits=UIAccessibilityTraitImage;
+            graph.accessibilityLabel=@"視聴軌跡。横軸は再生した時間、縦軸は動画内の位置。";
+            [graph.heightAnchor constraintEqualToConstant:222].active=YES;
+            [content addArrangedSubview:graph];
+            line(@"停止時間の長さは今のログにはないため、一時停止は点で表示します。",
+                UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
+        } else {
+            line(cumulative?@"動画内の位置・累計":@"動画内の位置・この回",
+                UIFontTextStyleHeadline,UIColor.labelColor);
+            NSArray *plays=WLHistoryPlayCounts(graphRows);
+            NSMutableArray *repeat=[NSMutableArray new];
+            long long maxRepeat=0;
+            for (NSArray *span in plays) {
+                long long n=[span[3] longLongValue];
+                maxRepeat=MAX(maxRepeat,n);
+                if (n>=2) [repeat addObject:span];
+            }
+            if (repeat.count) {
+                BOOL dynamic=maxRepeat>=4;
+                WLHistoryLane(content,dynamic?@"再生回数":@"見直し",dynamic?plays:repeat,end,nil,maxRepeat);
+                UIStackView *key=[UIStackView new]; key.spacing=12;
+                NSArray<NSNumber *> *ticks=dynamic ? @[@0,@1,@((maxRepeat+1)/2),@(maxRepeat)] :
+                    (maxRepeat==3 ? @[@2,@3] : @[@2]);
+                for (NSNumber *tick in ticks) {
+                    long long n=tick.longLongValue;
+                    NSString *labelText=[NSString stringWithFormat:@"%lld回",n];
+                    UIStackView *entry=[UIStackView new]; entry.spacing=5; entry.alignment=UIStackViewAlignmentCenter;
+                    UIView *swatch=[UIView new]; swatch.backgroundColor=WLHistoryRepeatColor(n,maxRepeat);
+                    swatch.layer.cornerRadius=2;
+                    [swatch.widthAnchor constraintEqualToConstant:10].active=YES;
+                    [swatch.heightAnchor constraintEqualToConstant:10].active=YES;
+                    UILabel *label=[UILabel new]; label.text=labelText; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+                    label.textColor=UIColor.secondaryLabelColor;
+                    [entry addArrangedSubview:swatch]; [entry addArrangedSubview:label]; [key addArrangedSubview:entry];
+                }
+                [key addArrangedSubview:[UIView new]];
+                [content addArrangedSubview:key];
+                if (dynamic) line([NSString stringWithFormat:@"最多%lld回。色相は1回ごとに変わります。",maxRepeat],
+                    UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
+            }
+            for (NSNumber *rate in [lanes.allKeys sortedArrayUsingSelector:@selector(compare:)])
+                WLHistoryLane(content,[NSString stringWithFormat:@"%g×",rate.doubleValue/1000.0],lanes[rate],end,WLHistoryRate(rate.intValue),0);
+            UIStackView *axis=[UIStackView new]; axis.distribution=UIStackViewDistributionEqualSpacing;
+            for (NSString *time in @[@"0秒",WLHistoryTime(end/2),WLHistoryTime(end)]) {
+                UILabel *label=[UILabel new]; label.text=time; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+                label.textColor=UIColor.secondaryLabelColor; [axis addArrangedSubview:label];
+            }
+            UIStackView *inset=[UIStackView new]; UIView *spacer=[UIView new]; [spacer.widthAnchor constraintEqualToConstant:76].active=YES;
+            [inset addArrangedSubview:spacer]; [inset addArrangedSubview:axis]; [content addArrangedSubview:inset];
+            line(@"横軸は動画内の位置です。右端は記録がある位置まで。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
+            NSUInteger repeatsShown=0;
+            for (NSArray *span in repeat) {
+                if (repeatsShown++>=8) { line(@"残りの見直し区間は省略しています。",UIFontTextStyleFootnote,UIColor.secondaryLabelColor); break; }
+                line([NSString stringWithFormat:@"%@ 〜 %@  ·  %@回",
+                    WLHistoryTime([span[1] longLongValue]),WLHistoryTime([span[2] longLongValue]),span[3]],
+                    UIFontTextStyleSubheadline,UIColor.labelColor);
+            }
         }
         if (!cumulative && events.count) line(@"再生区間",UIFontTextStyleHeadline,UIColor.labelColor);
         NSUInteger n=0;
