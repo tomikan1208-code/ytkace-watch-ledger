@@ -86,7 +86,7 @@ def session_key(d):
         if kind == "seek" and a != b and not (speed or wall):
             continue
         if (kind in {"open", "play", "pause", "unknown", "waiting", "end"} and a == b
-            and not (speed or wall) and (kind == "open") == (i == 0)
+            and speed == 0 and (kind == "pause" or wall == 0) and (kind == "open") == (i == 0)
             and (kind != "end" or i == len(d["events"]) - 1)):
             continue
         raise ValueError("Invalid event in backup")

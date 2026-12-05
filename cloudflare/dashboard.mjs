@@ -279,14 +279,19 @@ function renderTimeline({viewed,heat,single,speedSpans,speeds},cumulative) {
 function renderPlaybackTrajectory(events) {
     const colours={normal:"#4a78e4",fast:"#c77b14",slow:"#7b62bf",forward:"#288444",back:"#c74483",pause:"#77808d"};
     const time=ms=>Math.floor(ms/60000)+":"+String(Math.floor(ms/1000)%60).padStart(2,"0");
-    const segments=[], ticks=new Set();
+    const segments=[], ticks=new Set(), pauses=[];
     let elapsed=0, position=0;
     for (const [kind,a,b,rate,wall] of events) {
         if (kind==="watch" && wall>0) {
             segments.push([elapsed,a,elapsed+wall,b,rate===1000?"normal":rate>1000?"fast":"slow",rate]);
             elapsed+=wall;
         } else if (kind==="seek" && a!==b) segments.push([elapsed,a,elapsed,b,b>a?"forward":"back",0]);
-        else if (kind==="pause") segments.push([elapsed,a,elapsed,a,"pause",0]);
+        else if (kind==="pause") {
+            const display=Math.min(wall,10000);
+            segments.push([elapsed,a,elapsed+display,a,"pause",wall]);
+            if(wall>0) pauses.push([a,wall]);
+            elapsed+=display;
+        }
         else continue;
         position=Math.max(position,a,b);
     }
@@ -301,9 +306,17 @@ function renderPlaybackTrajectory(events) {
         const X=x(xmax*i/4),Y=y(ymax*i/4);
         return `<path d="M${X} 28V202M52 ${Y}H530" stroke="currentColor" opacity=".18" stroke-dasharray="3 4"/><text x="${X}" y="221" text-anchor="middle">${time(xmax*i/4)}</text><text x="45" y="${Y+4}" text-anchor="end">${time(ymax*i/4)}</text>`;
     }).join("");
+    const compressed=pauses.some(([,n])=>n>=10000);
     const plotted=segments.map(([a,p,b,q,k,rate])=>{
         const X=x(a),Y=y(p),xx=x(b),yy=y(q),stroke=colours[k];
-        if(k==="pause")return `<circle cx="${X}" cy="${Y}" r="4" fill="${stroke}"><title>一時停止（長さ不明）</title></circle>`;
+        if(k==="pause") {
+            if(!rate) return `<circle cx="${X}" cy="${Y}" r="4" fill="${stroke}"><title>一時停止（長さ不明）</title></circle>`;
+            const mid=(X+xx)/2, w=Math.min(10,(xx-X)*.8);
+            const path=rate<10000 ? `M${X} ${Y}H${xx}` :
+                `M${X} ${Y}H${mid-w/2}q${w/4} -7 ${w/2} 0t${w/2} 0H${xx}`;
+            const label=rate>=10000 ? time(rate) : (rate/1000).toFixed(1)+"秒";
+            return `<path data-pause-ms="${rate}" d="${path}" fill="none" stroke="${stroke}" stroke-width="2.8"><title>停止 ${label}${rate>=10000?"（省略）":""}</title></path>${rate>=10000?`<text x="${mid}" y="${Y<46?Y+19:Y-10}" fill="${stroke}" text-anchor="middle">${label}</text>`:""}`;
+        }
         if(rate>0){
             const key=rate+":"+Math.floor(a/xmax*12);
             const show=xx-X>=25&&!ticks.has(key);
@@ -313,7 +326,7 @@ function renderPlaybackTrajectory(events) {
         const d=q>p?5:-5;
         return `<path d="M${X} ${Y}V${yy}" fill="none" stroke="${stroke}" stroke-width="2" stroke-dasharray="4 3"><title>${labels[k]} ${q>p?"+":""}${(q-p)/1000}秒</title></path><path d="M${X-4} ${yy+d}L${X} ${yy}l4 ${d}" fill="none" stroke="${stroke}" stroke-width="2"/>`;
     }).join("");
-    return `<section id="trajectory"><h2>視聴軌跡</h2><div class="quiet" style="display:flex;gap:.25rem .7rem;flex-wrap:wrap;margin:.5rem 0;font-size:.85rem">${Object.entries(labels).filter(([k])=>used.has(k)).map(([k,label])=>`<span><span style="color:${colours[k]}">●</span> ${label}</span>`).join("")}</div><svg role="img" aria-label="横軸は再生した時間、縦軸は動画内の位置" viewBox="0 0 548 252" style="width:100%;display:block;color-scheme:light dark;font:16px system-ui;color:var(--ink)" fill="currentColor"><text x="52" y="15">動画内の位置</text>${grid}<path d="M52 28V202H530" fill="none" stroke="currentColor" opacity=".6"/>${plotted}<text x="290" y="244" text-anchor="middle">再生した時間（停止時間を除く）</text></svg><p class="quiet">今のログは停止の長さを保存していないため、横軸は再生した時間。一時停止は点、シークは点線で表示します。</p></section>`;
+    return `<section id="trajectory"><h2>視聴軌跡</h2><div class="quiet" style="display:flex;gap:.25rem .7rem;flex-wrap:wrap;margin:.5rem 0;font-size:.85rem">${Object.entries(labels).filter(([k])=>used.has(k)).map(([k,label])=>`<span><span style="color:${colours[k]}">●</span> ${label}</span>`).join("")}</div><svg role="img" aria-label="横軸は再生した時間、縦軸は動画内の位置" viewBox="0 0 548 252" style="width:100%;display:block;color-scheme:light dark;font:16px system-ui;color:var(--ink)" fill="currentColor"><text x="52" y="15">動画内の位置</text>${grid}<path d="M52 28V202H530" fill="none" stroke="currentColor" opacity=".6"/>${plotted}<text x="290" y="244" text-anchor="middle">${compressed?"表示上の経過時間（長い停止は省略）":pauses.length?"記録上の経過時間":"再生した時間（停止時間を除く）"}</text></svg><p class="quiet">${compressed?"10秒以上の停止は省略波線で、実際に記録した長さを表示します。":""}長さが分からない停止は点で表示します。</p></section>`;
 }
 
 const appStyles = `

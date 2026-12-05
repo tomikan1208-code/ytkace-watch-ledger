@@ -33,7 +33,7 @@ export function valid(d) {
     if (![a,b].every(x=>int(x,0,604800000)) || !int(speed,0,16000) || !int(wall,0,86400000)) return false;
     if (kind === "watch") return b>a && speed>0 && wall>0;
     if (kind === "seek") return b!==a && speed===0 && wall===0;
-    return states.has(kind) && a===b && speed===0 && wall===0 &&
+    return states.has(kind) && a===b && speed===0 && (kind==="pause" || wall===0) &&
       (i===0)===(kind==="open") && (kind!=="end" || i===d.events.length-1);
   });
 }

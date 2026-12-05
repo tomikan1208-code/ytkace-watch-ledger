@@ -89,3 +89,18 @@ test("one viewing session renders a real-playback trajectory, with pause duratio
  assert.match(render(""),/id="timeline"/);
  assert.doesNotMatch(render(""),/id="trajectory"/);
 });
+
+test("recorded long pauses use an equally short wavy break without changing watch totals",()=>{
+ const draw=duration=>{
+  const sessions=[{...a,events:[["open",0,0,0,0],["watch",0,15000,1000,15000],
+   ["pause",15000,15000,0,duration],["watch",15000,30000,1000,15000]]}];
+  return renderDashboard(dashboardOptions(new URL("/?range=all&video="+a.video+"&session="+a.id,"https://example.test")),{sessions,partial:false});
+ };
+ const path=(html)=>html.match(/data-pause-ms="\d+" d="([^"]+)"/)[1];
+ assert.match(draw(192340),/この回の実再生 30秒/);
+ assert.match(draw(192340),/停止 3:12（省略）/);
+ assert.match(draw(10000),/省略波線/);
+ assert.equal(path(draw(10000)),path(draw(192340)));
+ assert.doesNotMatch(path(draw(9999)),/q/);
+ assert.match(draw(0),/一時停止（長さ不明）/);
+});

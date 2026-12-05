@@ -57,7 +57,7 @@ def validate(d):
             continue
         if kind == "seek" and b != a and speed == 0 and wall == 0:
             continue
-        if isinstance(kind, str) and kind in STATES and a == b and speed == wall == 0:
+        if isinstance(kind, str) and kind in STATES and a == b and speed == 0 and (kind == "pause" or wall == 0):
             if (i == 0) == (kind == "open"):
                 if kind != "end" or i == len(ev) - 1:
                     continue
