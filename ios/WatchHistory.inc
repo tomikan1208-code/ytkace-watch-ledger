@@ -145,8 +145,11 @@ static void WLThumbPut(WLHistoryCell *cell,UIImage *image) {
     c.imageProperties.tintColor=nil;
     cell.contentConfiguration=c;
 }
-static UIColor *WLHistoryRepeatColor(long long count) {
-    if (count>=4) return UIColor.systemPurpleColor;
+static UIColor *WLHistoryRepeatColor(long long count,long long maxCount) {
+    if (maxCount>=4) {
+        CGFloat t=(CGFloat)count/maxCount;
+        return [UIColor colorWithRed:(236-148*t)/255 green:(239-203*t)/255 blue:(247-70*t)/255 alpha:1];
+    }
     if (count==3) return UIColor.systemBlueColor;
     return UIColor.systemTealColor;
 }
@@ -154,27 +157,28 @@ static UIColor *WLHistoryRepeatColor(long long count) {
 @property(nonatomic,copy) NSArray<NSArray *> *segments;
 @property(nonatomic) long long axisMax;
 @property(nonatomic,strong) UIColor *fillColor;
-@property(nonatomic) BOOL repeatCounts;
+@property(nonatomic) long long maxRepeatCount;
 @end
 @implementation WLHistoryTrack
 - (void)drawRect:(CGRect)rect {
     (void)rect;
     long long max=self.axisMax;
     CGFloat width=CGRectGetWidth(self.bounds),height=CGRectGetHeight(self.bounds);
-    [UIColor.tertiarySystemFillColor setFill];
+    [(self.maxRepeatCount>=4 ? WLHistoryRepeatColor(0,self.maxRepeatCount) : UIColor.tertiarySystemFillColor) setFill];
     [[UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:4] fill];
     if (!max) return;
     for (NSArray *e in self.segments) {
         CGFloat start=[e[1] doubleValue]/max*width, end=[e[2] doubleValue]/max*width;
-        [(self.repeatCounts ? WLHistoryRepeatColor([e[3] longLongValue]) : self.fillColor) setFill];
-        UIRectFill(CGRectMake(start,2,MIN(MAX(2,end-start),width-start),height-4));
+        [(self.maxRepeatCount ? WLHistoryRepeatColor([e[3] longLongValue],self.maxRepeatCount) : self.fillColor) setFill];
+        if (self.maxRepeatCount>=4) UIRectFill(CGRectMake(start,0,end-start,height));
+        else UIRectFill(CGRectMake(start,2,MIN(MAX(2,end-start),width-start),height-4));
     }
 }
 @end
 
 // Same counting rule as the Web dashboard: merge overlapping samples within one
 // forward pass, then count independent passes after a backwards seek or new session.
-static NSArray<NSArray *> *WLHistoryRepeats(NSArray<NSDictionary *> *rows) {
+static NSArray<NSArray *> *WLHistoryPlayCounts(NSArray<NSDictionary *> *rows) {
     typedef std::pair<long long,long long> Span;
     std::map<long long,long long> changes;
     std::vector<Span> pass;
@@ -203,18 +207,18 @@ static NSArray<NSArray *> *WLHistoryRepeats(NSArray<NSDictionary *> *rows) {
     NSMutableArray *out=[NSMutableArray new];
     long long previous=0,n=0;
     for (const auto &boundary:changes) {
-        if (n>=2 && boundary.first>previous) [out addObject:@[@0,@(previous),@(boundary.first),@(n),@0]];
+        if (n>0 && boundary.first>previous) [out addObject:@[@0,@(previous),@(boundary.first),@(n),@0]];
         previous=boundary.first; n+=boundary.second;
     }
     return out;
 }
-static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *> *segments,long long end,UIColor *color) {
+static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *> *segments,long long end,UIColor *color,long long maxRepeatCount) {
     UIStackView *row=[UIStackView new]; row.alignment=UIStackViewAlignmentCenter; row.spacing=8;
     UILabel *label=[UILabel new]; label.text=name; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     label.adjustsFontForContentSizeCategory=YES; label.textColor=UIColor.labelColor; label.adjustsFontSizeToFitWidth=YES;
     [label.widthAnchor constraintEqualToConstant:68].active=YES;
     [row addArrangedSubview:label];
-    WLHistoryTrack *track=[WLHistoryTrack new]; track.segments=segments; track.axisMax=end; track.fillColor=color; track.repeatCounts=(color==nil);
+    WLHistoryTrack *track=[WLHistoryTrack new]; track.segments=segments; track.axisMax=end; track.fillColor=color; track.maxRepeatCount=maxRepeatCount; track.clipsToBounds=YES; track.layer.cornerRadius=4;
     track.opaque=NO; track.contentMode=UIViewContentModeRedraw; track.accessibilityElementsHidden=YES;
     [track.heightAnchor constraintEqualToConstant:12].active=YES;
     [row addArrangedSubview:track]; [content addArrangedSubview:row];
@@ -532,14 +536,25 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
         }
         line(cumulative?@"動画内の位置・累計":@"動画内の位置・この回",
             UIFontTextStyleHeadline,UIColor.labelColor);
-        NSArray *repeat=WLHistoryRepeats(graphRows);
+        NSArray *plays=WLHistoryPlayCounts(graphRows);
+        NSMutableArray *repeat=[NSMutableArray new];
+        long long maxRepeat=0;
+        for (NSArray *span in plays) {
+            long long n=[span[3] longLongValue];
+            maxRepeat=MAX(maxRepeat,n);
+            if (n>=2) [repeat addObject:span];
+        }
         if (repeat.count) {
-            WLHistoryLane(content,@"見直し",repeat,end,nil);
-            UIStackView *key=[UIStackView new]; key.spacing=14;
-            NSUInteger n=2;
-            for (NSString *labelText in @[@"2回",@"3回",@"4回以上"]) {
+            BOOL dynamic=maxRepeat>=4;
+            WLHistoryLane(content,dynamic?@"再生回数":@"見直し",dynamic?plays:repeat,end,nil,maxRepeat);
+            UIStackView *key=[UIStackView new]; key.spacing=12;
+            NSArray<NSNumber *> *ticks=dynamic ? @[@0,@1,@((maxRepeat+1)/2),@(maxRepeat)] :
+                (maxRepeat==3 ? @[@2,@3] : @[@2]);
+            for (NSNumber *tick in ticks) {
+                long long n=tick.longLongValue;
+                NSString *labelText=[NSString stringWithFormat:@"%lld回",n];
                 UIStackView *entry=[UIStackView new]; entry.spacing=5; entry.alignment=UIStackViewAlignmentCenter;
-                UIView *swatch=[UIView new]; swatch.backgroundColor=WLHistoryRepeatColor((long long)n++);
+                UIView *swatch=[UIView new]; swatch.backgroundColor=WLHistoryRepeatColor(n,maxRepeat);
                 swatch.layer.cornerRadius=2;
                 [swatch.widthAnchor constraintEqualToConstant:10].active=YES;
                 [swatch.heightAnchor constraintEqualToConstant:10].active=YES;
@@ -549,9 +564,11 @@ static void WLHistoryLane(UIStackView *content,NSString *name,NSArray<NSArray *>
             }
             [key addArrangedSubview:[UIView new]];
             [content addArrangedSubview:key];
+            if (dynamic) line([NSString stringWithFormat:@"最多%lld回。色は1回ごとに変わります。",maxRepeat],
+                UIFontTextStyleFootnote,UIColor.secondaryLabelColor);
         }
         for (NSNumber *rate in [lanes.allKeys sortedArrayUsingSelector:@selector(compare:)])
-            WLHistoryLane(content,[NSString stringWithFormat:@"%g×",rate.doubleValue/1000.0],lanes[rate],end,WLHistoryRate(rate.intValue));
+            WLHistoryLane(content,[NSString stringWithFormat:@"%g×",rate.doubleValue/1000.0],lanes[rate],end,WLHistoryRate(rate.intValue),0);
         UIStackView *axis=[UIStackView new]; axis.distribution=UIStackViewDistributionEqualSpacing;
         for (NSString *time in @[@"0秒",WLHistoryTime(end/2),WLHistoryTime(end)]) {
             UILabel *label=[UILabel new]; label.text=time; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
