@@ -7,6 +7,7 @@ static NSDictionary *WLHistorySnapshot() {
     NSMutableDictionary *result = [WLArchive mutableCopy] ?: [NSMutableDictionary new];
     [result addEntriesFromDictionary:WLQueue ?: @{}];
     if (WLCurrent && WLEvents) {
+        WLSyncPause();
         NSMutableDictionary *active = [WLCurrent mutableCopy];
         active[@"events"] = [WLEvents copy];
         result[active[@"id"]] = [active copy];

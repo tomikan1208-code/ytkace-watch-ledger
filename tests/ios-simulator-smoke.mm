@@ -133,7 +133,19 @@ static BOOL smokeText(UIView *root, NSString *text) {
             require(!WLQueue[sid] && WLArchive[sid]==payload,@"confirmed log not stored on the phone");
             WLBegin(@"bbbbbbbbbbb",0,nil);
             require(!WLCurrent[@"title"] && !WLCurrent[@"channel"],@"video transition leaked old metadata");
-            WLClose();
+            WLStartPause(1000);
+            WLPauseDuration=12345;
+            WLCheckpoint();
+            NSString *pausedId=WLCurrent[@"id"];
+            long long pausedRev=[WLCurrent[@"revision"] longLongValue];
+            require([WLQueue[pausedId][@"events"][1] isEqual:@[@"pause",@1000,@1000,@0,@12345]],
+                    @"checkpoint during active pause did not flush elapsed pause duration");
+            WLPauseDuration=23456;
+            WLCheckpoint();
+            require([WLCurrent[@"revision"] longLongValue]>pausedRev && WLEvents.count==2 &&
+                    [WLQueue[pausedId][@"events"][1] isEqual:@[@"pause",@1000,@1000,@0,@23456]],
+                    @"subsequent pause checkpoint did not extend the same pause event");
+            // Simulate forced termination while still paused (no WLClose()).
             require(WLQueue.count==1 && WLArchive.count==1,@"next pending not retained");
         } else if ([phase isEqual:@"read"] || [phase isEqual:@"detail"]) {
             require(WLQueue.count==1 && WLArchive.count==1,@"record missing after relaunch");
@@ -141,6 +153,9 @@ static BOOL smokeText(UIView *root, NSString *text) {
             require([sent[@"video"] isEqual:@"aaaaaaaaaaa"] && [pending[@"video"] isEqual:@"bbbbbbbbbbb"],@"bad history split");
             require([sent[@"surface"] isEqual:@"shorts"] && !pending[@"surface"],@"playback surface did not persist correctly");
             require([sent[@"events"][1] isEqual:@[@"watch",@0,@10000,@2000,@5000]],@"playback interval changed");
+            require(pending[@"events"] && [pending[@"events"] count]==2 &&
+                    [pending[@"events"][1] isEqual:@[@"pause",@1000,@1000,@0,@23456]],
+                    @"in-progress pause duration was lost across forced termination");
             require([sent[@"title"] isEqual:@"試聴/😀 \"test\" \\ after"] &&
                     [sent[@"channel"] isEqual:@"番組/Ch"] && !pending[@"title"],@"metadata not preserved after relaunch");
             require(WLHistorySnapshot().count==2,@"native history omitted local records");

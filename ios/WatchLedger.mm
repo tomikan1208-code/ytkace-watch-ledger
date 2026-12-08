@@ -559,30 +559,35 @@ static void WLEvent(NSString *kind,long long a,long long b,int rate,long long wa
         [WLEvents addObject:@[kind,@(a),@(b),@(rate),@(wall)]];
     WLSaved = NO;
 }
-static void WLFinishPause() {
+static void WLSyncPause() {
     if (WLPauseEvent>=0 && (NSUInteger)WLPauseEvent<WLEvents.count && WLPauseDuration>0) {
         NSArray *e=WLEvents[WLPauseEvent];
-        if ([e[0] isEqual:@"pause"]) {
+        if ([e[0] isEqual:@"pause"] && [e[4] longLongValue]!=WLPauseDuration) {
             WLEvents[WLPauseEvent]=@[e[0],e[1],e[2],e[3],@(WLPauseDuration)];
             WLSaved=NO;
         }
     }
+}
+static void WLFinishPause() {
+    WLSyncPause();
     WLPauseEvent=-1; WLPauseDuration=0;
 }
 static void WLStartPause(long long pos) {
     NSUInteger index=WLEvents.count;
     WLEvent(@"pause",pos,pos,0,0);
-    if (WLEvents.count>index) WLPauseEvent=(NSInteger)index;
+    if (WLEvents.count>index) { WLPauseEvent=(NSInteger)index; WLPauseDuration=0; }
 }
 static void WLMarkObservationGap() {
+    WLFinishPause();
     if (WLCurrent && WLHasLast && WLEvents.count && ![WLEvents.lastObject[0] isEqual:@"unknown"]) {
-        WLFinishPause();
         WLEvent(@"unknown",WLLast.pos,WLLast.pos,0,0);
     }
     WLHasLast=NO; WLState=nil;
 }
 static void WLCheckpoint() {
-    if (!WLCurrent || WLSaved) return;
+    if (!WLCurrent) return;
+    WLSyncPause();
+    if (WLSaved) return;
     WLLastSave = WLNow();
     WLCurrent[@"revision"] = @([WLCurrent[@"revision"] longLongValue]+1);
     WLCurrent[@"events"] = [WLEvents copy];
@@ -596,7 +601,7 @@ static void WLClose() {
         WLEvent(@"end",p,p,0,0);
         WLCheckpoint();
     }
-    WLCurrent = nil; WLEvents = nil; WLHasLast = NO; WLState = nil;
+    WLCurrent = nil; WLEvents = nil; WLHasLast = NO; WLState = nil; WLPauseEvent = -1; WLPauseDuration = 0;
 }
 // Read the active player's own containment, not the selected tab or video metadata.
 static NSString *WLPlaybackSurface(id player) {
@@ -629,6 +634,7 @@ static void WLBegin(NSString *video, long long pos, NSString *surface) {
     if (surface) WLCurrent[@"surface"] = surface;
     WLApplyMetadata();
     WLEvents = [NSMutableArray new];
+    WLPauseEvent = -1; WLPauseDuration = 0;
     WLEvent(@"open",pos,pos,0,0);
     WLCheckpoint();
 }
@@ -675,7 +681,9 @@ static void WLTick() {
                 Interval i=WLHasLast ? classify(WLLast,cur) : Interval{Nothing,0};
                 if (WLPauseEvent>=0) {
                     if (WLHasLast && (isPause || cur.playing)) {
-                        WLPauseDuration=std::min(86400000LL,WLPauseDuration+measuredPauseStep(WLLast,cur,wasPause));
+                        long long step=measuredPauseStep(WLLast,cur,wasPause);
+                        long long next=std::min(86400000LL,WLPauseDuration+step);
+                        if (next!=WLPauseDuration) { WLPauseDuration=next; WLSaved=NO; }
                     }
                     if (!isPause || i.kind==Seek) WLFinishPause();
                 }
@@ -701,6 +709,12 @@ static void WLStartTimer() {
     static BOOL observing;
     if (!observing) {
         observing=YES;
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+                (void)n;
+                if (!WLToken.length) return;
+                WLCheckpoint();
+            }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
                 (void)n;
@@ -717,6 +731,12 @@ static void WLStartTimer() {
                 task = [app beginBackgroundTaskWithExpirationHandler:finish];
                 WLSync();
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20*NSEC_PER_SEC), dispatch_get_main_queue(), finish);
+            }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillTerminateNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+                (void)n;
+                if (!WLToken.length) return;
+                WLClose();
             }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; WLTick(); }];
