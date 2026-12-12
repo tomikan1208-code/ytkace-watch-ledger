@@ -48,5 +48,15 @@ int main() {
     assert(!canDeleteByDate(204, true, true, true, true));   // pending/active
     for (int code : {0, 200, 401, 403, 404, 429, 500, 503, 507})
         assert(!canDeleteByDate(code, true, true, false, true));
+    // Configurable limits: custom thresholds drive warn/critical/stop.
+    Limits custom; custom.saved = 2000; custom.pending = 500;
+    custom.bytes = 32 * MiB; custom.warnPct = 50; custom.criticalPct = 90;
+    assert(pressure(999, 0, 0, free, custom) == Pressure::Normal);
+    assert(pressure(1000, 0, 0, free, custom) == Pressure::Warn);
+    assert(pressure(1800, 0, 0, free, custom) == Pressure::Critical);
+    assert(pressure(2000, 0, 0, free, custom) == Pressure::Stop);
+    assert(pressureReasons(1000, 0, 0, free, custom) == ReasonSavedCount);
+    Limits bad; bad.saved = 1; bad.warnPct = 99; bad.criticalPct = 50;
+    assert(sanitized(bad).saved == 100 && sanitized(bad).criticalPct > sanitized(bad).warnPct);
     std::cout << "Retention thresholds and eviction guards passed\n";
 }

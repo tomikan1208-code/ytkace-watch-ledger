@@ -205,6 +205,16 @@ static NSURLSession *WLNetwork() {
     }
     return session;
 }
+static Limits WLLimits() {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    Limits l;
+    if ([d objectForKey:@"WatchLedger.LimitSaved"]) l.saved = [d integerForKey:@"WatchLedger.LimitSaved"];
+    if ([d objectForKey:@"WatchLedger.LimitPending"]) l.pending = [d integerForKey:@"WatchLedger.LimitPending"];
+    if ([d objectForKey:@"WatchLedger.LimitMiB"]) l.bytes = (Space)[d integerForKey:@"WatchLedger.LimitMiB"] * MiB;
+    if ([d objectForKey:@"WatchLedger.WarnPct"]) l.warnPct = [d integerForKey:@"WatchLedger.WarnPct"];
+    if ([d objectForKey:@"WatchLedger.CriticalPct"]) l.criticalPct = [d integerForKey:@"WatchLedger.CriticalPct"];
+    return sanitized(l);
+}
 static Pressure WLPressure() {
     long long now = WLNow();
     if (!WLCheckedFree || now - WLCheckedFree >= 5000) {
@@ -215,7 +225,7 @@ static Pressure WLPressure() {
     }
     NSUInteger count = WLArchive.count;
     for (NSString *sid in WLQueue) if (!WLArchive[sid]) ++count;
-    return pressure(count, WLQueue.count, WLFileBytes, WLFreeBytes);
+    return pressure(count, WLQueue.count, WLFileBytes, WLFreeBytes, WLLimits());
 }
 
 static int WLWarning() {
@@ -233,14 +243,15 @@ static int WLWarning() {
 static NSString *WLPressureReasonText() {
     NSUInteger count = WLArchive.count;
     for (NSString *sid in WLQueue) if (!WLArchive[sid]) ++count;
-    unsigned reasons = pressureReasons(count, WLQueue.count, WLFileBytes, WLFreeBytes);
+    Limits lim = WLLimits();
+    unsigned reasons = pressureReasons(count, WLQueue.count, WLFileBytes, WLFreeBytes, lim);
     NSMutableArray *parts = [NSMutableArray array];
     if (reasons & ReasonSavedCount)
-        [parts addObject:[NSString stringWithFormat:@"保存件数 %lu/%llu件", (unsigned long)count, (unsigned long long)MaxSaved]];
+        [parts addObject:[NSString stringWithFormat:@"保存件数 %lu/%llu件", (unsigned long)count, (unsigned long long)lim.saved]];
     if (reasons & ReasonPendingCount)
-        [parts addObject:[NSString stringWithFormat:@"未送信 %lu/%llu件", (unsigned long)WLQueue.count, (unsigned long long)MaxPending]];
+        [parts addObject:[NSString stringWithFormat:@"未送信 %lu/%llu件", (unsigned long)WLQueue.count, (unsigned long long)lim.pending]];
     if (reasons & ReasonBytes)
-        [parts addObject:[NSString stringWithFormat:@"ログ容量 %.1f/%llu MiB", (double)WLFileBytes / MiB, (unsigned long long)(TargetBytes / MiB)]];
+        [parts addObject:[NSString stringWithFormat:@"ログ容量 %.1f/%llu MiB", (double)WLFileBytes / MiB, (unsigned long long)(lim.bytes / MiB)]];
     if (reasons & ReasonFreeSpace)
         [parts addObject:[NSString stringWithFormat:@"iPhone空き %.0f MiB", (double)WLFreeBytes / MiB]];
     return parts.count ? [parts componentsJoinedByString:@"・"] : @"";
@@ -948,6 +959,38 @@ static void WLShowDateDelete(UIViewController *vc) {
     }]];
     [vc presentViewController:d animated:YES completion:nil];
 }
+static void WLShowLimits(UIViewController *vc) {
+    Limits l = WLLimits();
+    UIAlertController *d = [UIAlertController alertControllerWithTitle:@"保存上限を変更"
+        message:@"端末内上限・未送信上限・容量上限(MiB)・警告%・整理開始%を入力してください。整理開始%を超えると、クラウド確認済みの古い記録から自動整理します。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *vals = @[@(l.saved), @(l.pending), @(l.bytes / MiB), @(l.warnPct), @(l.criticalPct)];
+    NSArray *names = @[@"端末内上限(件)", @"未送信上限(件)", @"容量上限(MiB)", @"警告%", @"整理開始%"];
+    for (NSUInteger i = 0; i < vals.count; i++) {
+        [d addTextFieldWithConfigurationHandler:^(UITextField *t) {
+            t.text = [vals[i] stringValue]; t.placeholder = names[i];
+            t.keyboardType = UIKeyboardTypeNumberPad;
+        }];
+    }
+    [d addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weak = d;
+    [d addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        long long v[5];
+        for (int i = 0; i < 5; i++) v[i] = weak.textFields[i].text.longLongValue;
+        if (v[0] < 100 || v[1] < 10 || v[2] < 4 || v[3] < 1 || v[3] > 99 || v[4] <= v[3] || v[4] > 100) {
+            WLAlert(vc, @"値を確認してください（件数100以上・未送信10以上・容量4MiB以上・警告%<整理開始%≦100）。"); return;
+        }
+        NSUserDefaults *defs = NSUserDefaults.standardUserDefaults;
+        [defs setInteger:v[0] forKey:@"WatchLedger.LimitSaved"];
+        [defs setInteger:v[1] forKey:@"WatchLedger.LimitPending"];
+        [defs setInteger:v[2] forKey:@"WatchLedger.LimitMiB"];
+        [defs setInteger:v[3] forKey:@"WatchLedger.WarnPct"];
+        [defs setInteger:v[4] forKey:@"WatchLedger.CriticalPct"];
+        WLShownWarning = 0;
+        WLAlert(vc, @"保存上限を変更しました。");
+    }]];
+    [vc presentViewController:d animated:YES completion:nil];
+}
 void WLConfigure(UIViewController *vc) {
     WLInit();
     NSString *details = WLEndpoint ?
@@ -968,6 +1011,9 @@ void WLConfigure(UIViewController *vc) {
         }]];
         [d addAction:[UIAlertAction actionWithTitle:@"端末にあるログを書き出す" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             WLSharePending(vc);
+        }]];
+        [d addAction:[UIAlertAction actionWithTitle:@"保存上限を変更" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WLShowLimits(vc);
         }]];
         [d addAction:[UIAlertAction actionWithTitle:@"日付を指定して端末から削除" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             WLShowDateDelete(vc);
