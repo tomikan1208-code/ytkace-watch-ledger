@@ -650,7 +650,9 @@ static NSString *WLPlaybackSurface(id player) {
     BOOL foundRegular = NO;
     for (NSUInteger depth=0; controller && depth<12; ++depth, controller=controller.parentViewController) {
         NSString *name = NSStringFromClass(controller.class);
-        if ([shorts containsObject:name]) return @"shorts";
+        if ([shorts containsObject:name] ||
+            ([name hasPrefix:@"YT"] && ([name containsString:@"Reel"] ||
+             [name containsString:@"Shorts"]))) return @"shorts";
         if ([regular containsObject:name]) foundRegular = YES;
     }
     return foundRegular && !controller ? @"regular" : nil;
@@ -665,6 +667,24 @@ static void WLBegin(NSString *video, long long pos, NSString *surface) {
     WLPauseEvent = -1; WLPauseDuration = 0;
     WLEvent(@"open",pos,pos,0,0);
     WLCheckpoint();
+}
+// Shorts swipe transitions may not fire the activation hook, which would
+// attribute the new Short's playback to the previous video. Poll the
+// player's current video ID each tick and switch sessions on change.
+static NSString *WLPolledVideoID(id obj, int depth) {
+    if (!obj || depth > 2) return nil;
+    for (NSString *key in @[@"videoID", @"videoId", @"currentVideoID", @"currentVideoId"]) {
+        id value = WLObject(obj, key);
+        if ([value isKindOfClass:NSString.class] &&
+            WLMatches(value, @"\\A[A-Za-z0-9_-]{11}\\z")) return value;
+    }
+    for (NSString *key in @[@"playbackController", @"playerController", @"player",
+                            @"activeVideo", @"currentVideo", @"videoDetails",
+                            @"eventsDelegate"]) {
+        NSString *found = WLPolledVideoID(WLObject(obj, key), depth + 1);
+        if (found) return found;
+    }
+    return nil;
 }
 static void WLTick() {
     if (!WLToken.length || !WLStorageOK || WLPaused()) return;
@@ -687,6 +707,21 @@ static void WLTick() {
                 WLNextMetadata = now+1000;
                 WLFindMetadata(player,nil,nil);
             }
+            // Confirm over 2 ticks so a preloaded next Short cannot steal
+            // the session before it is actually shown.
+            static NSString *candidate; static int candidateTicks;
+            NSString *polled = WLPolledVideoID(player, 0);
+            if (polled && ![polled isEqualToString:WLVideo]) {
+                if ([polled isEqualToString:candidate]) ++candidateTicks;
+                else { candidate = [polled copy]; candidateTicks = 1; }
+                if (candidateTicks >= 2) {
+                    WLClose();
+                    WLVideo = [polled copy];
+                    WLTitle = nil; WLChannel = nil;
+                    WLNextMetadata = now + 1000; WLMetadataUntil = WLNextMetadata + 14000;
+                    candidate = nil; candidateTicks = 0;
+                }
+            } else { candidate = nil; candidateTicks = 0; }
             NSString *surface = WLPlaybackSurface(player);
             NSString *priorSurface = WLCurrent[@"surface"];
             if (surface && priorSurface && ![priorSurface isEqualToString:surface]) {
