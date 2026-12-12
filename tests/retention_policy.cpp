@@ -5,14 +5,25 @@ using namespace watchledger;
 
 int main() {
     const auto free = 1024 * MiB;
-    assert(pressure(1599, 399, 0, free) == Pressure::Normal);
-    assert(pressure(1600, 0, 0, free) == Pressure::Warn);
-    assert(pressure(0, 400, 0, free) == Pressure::Warn);
+    // Raised limits: the old 2,000-session warning case is now Normal.
+    assert(MaxSaved == 100000 && MaxPending == 10000 && TargetBytes == 512 * MiB);
+    assert(pressure(1706, 0, 0, free) == Pressure::Normal);
+    assert(pressure(79999, 7999, 0, free) == Pressure::Normal);
+    assert(pressure(80000, 0, 0, free) == Pressure::Warn);
+    assert(pressure(0, 8000, 0, free) == Pressure::Warn);
     assert(pressure(0, 0, TargetBytes * 80 / 100, free) == Pressure::Warn);
-    assert(pressure(1900, 0, 0, free) == Pressure::Critical);
-    assert(pressure(0, 475, 0, free) == Pressure::Critical);
-    assert(pressure(2000, 0, 0, free) == Pressure::Stop);
-    assert(pressure(0, 500, 0, free) == Pressure::Stop);
+    assert(pressure(95000, 0, 0, free) == Pressure::Critical);
+    assert(pressure(0, 9500, 0, free) == Pressure::Critical);
+    assert(pressure(100000, 0, 0, free) == Pressure::Stop);
+    assert(pressure(0, 10000, 0, free) == Pressure::Stop);
+    // Warning reasons identify which limit is driving the pressure.
+    assert(pressureReasons(1706, 0, 0, free) == ReasonNone);
+    assert(pressureReasons(80000, 0, 0, free) == ReasonSavedCount);
+    assert(pressureReasons(0, 8000, 0, free) == ReasonPendingCount);
+    assert(pressureReasons(0, 0, TargetBytes, free) == ReasonBytes);
+    assert(pressureReasons(0, 0, 20 * MiB, 148 * MiB) == ReasonFreeSpace);
+    assert(pressureReasons(80000, 8000, TargetBytes, 0) ==
+           (ReasonSavedCount | ReasonPendingCount | ReasonBytes | ReasonFreeSpace));
     assert(pressure(0, 0, TargetBytes, free) == Pressure::Stop);
     assert(pressure(0, 0, 20 * MiB, 148 * MiB) == Pressure::Warn);
     assert(pressure(0, 0, 20 * MiB, 84 * MiB) == Pressure::Critical);
@@ -25,5 +36,17 @@ int main() {
     assert(!canPrune(204, true, true, false, Pressure::Warn));
     for (int code : {0, 200, 401, 403, 404, 429, 500, 503, 507})
         assert(!canPrune(code, true, true, false, Pressure::Stop));
+    // Manual date-range deletion guards.
+    assert(inDeleteRange(1000, 1000, 2000));
+    assert(inDeleteRange(1999, 1000, 2000));
+    assert(!inDeleteRange(999, 1000, 2000));
+    assert(!inDeleteRange(2000, 1000, 2000)); // end day handled by caller (+1 day)
+    assert(canDeleteByDate(204, true, true, false, true));
+    assert(!canDeleteByDate(204, true, true, false, false)); // outside range
+    assert(!canDeleteByDate(204, false, true, false, true)); // generic 204
+    assert(!canDeleteByDate(204, true, false, false, true)); // changed while verifying
+    assert(!canDeleteByDate(204, true, true, true, true));   // pending/active
+    for (int code : {0, 200, 401, 403, 404, 429, 500, 503, 507})
+        assert(!canDeleteByDate(code, true, true, false, true));
     std::cout << "Retention thresholds and eviction guards passed\n";
 }
