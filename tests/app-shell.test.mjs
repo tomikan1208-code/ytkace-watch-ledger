@@ -124,3 +124,13 @@ test("unexplained media position gap is not shown as either a pause or a seek",(
  assert.match(html,/この回の実再生 10秒/);
  assert.doesNotMatch(html,/data-pause-ms|一時停止（長さ不明）|スキップ・巻き戻し/);
 });
+
+test("pause segment stays visible on a long video",()=>{
+ const sessions=[{...a,events:[["open",0,0,0,0],["watch",0,3600000,1000,3600000],
+  ["pause",3600000,3600000,0,30000],["watch",3600000,3660000,1000,60000]]}];
+ const html=renderDashboard(dashboardOptions(new URL("/?range=all&video="+a.video+"&session="+a.id,"https://example.test")),{sessions,partial:false});
+ const m=html.match(/data-pause-ms="30000" d="M([\d.]+) [\d.]+H[\d.]+q[^"]*H([\d.]+)"/);
+ assert.ok(m, html.slice(html.indexOf("data-pause-ms")-50,html.indexOf("data-pause-ms")+200));
+ assert.ok(Number(m[2])-Number(m[1])>=10);
+ assert.match(html,/停止 0:30（省略）/);
+});

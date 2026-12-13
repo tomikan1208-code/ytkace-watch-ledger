@@ -205,6 +205,16 @@ static NSURLSession *WLNetwork() {
     }
     return session;
 }
+static Limits WLLimits() {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    Limits l;
+    if ([d objectForKey:@"WatchLedger.LimitSaved"]) l.saved = [d integerForKey:@"WatchLedger.LimitSaved"];
+    if ([d objectForKey:@"WatchLedger.LimitPending"]) l.pending = [d integerForKey:@"WatchLedger.LimitPending"];
+    if ([d objectForKey:@"WatchLedger.LimitMiB"]) l.bytes = (Space)[d integerForKey:@"WatchLedger.LimitMiB"] * MiB;
+    if ([d objectForKey:@"WatchLedger.WarnPct"]) l.warnPct = [d integerForKey:@"WatchLedger.WarnPct"];
+    if ([d objectForKey:@"WatchLedger.CriticalPct"]) l.criticalPct = [d integerForKey:@"WatchLedger.CriticalPct"];
+    return sanitized(l);
+}
 static Pressure WLPressure() {
     long long now = WLNow();
     if (!WLCheckedFree || now - WLCheckedFree >= 5000) {
@@ -215,7 +225,7 @@ static Pressure WLPressure() {
     }
     NSUInteger count = WLArchive.count;
     for (NSString *sid in WLQueue) if (!WLArchive[sid]) ++count;
-    return pressure(count, WLQueue.count, WLFileBytes, WLFreeBytes);
+    return pressure(count, WLQueue.count, WLFileBytes, WLFreeBytes, WLLimits());
 }
 
 static int WLWarning() {
@@ -230,12 +240,30 @@ static int WLWarning() {
     return 0;
 }
 
+static NSString *WLPressureReasonText() {
+    NSUInteger count = WLArchive.count;
+    for (NSString *sid in WLQueue) if (!WLArchive[sid]) ++count;
+    Limits lim = WLLimits();
+    unsigned reasons = pressureReasons(count, WLQueue.count, WLFileBytes, WLFreeBytes, lim);
+    NSMutableArray *parts = [NSMutableArray array];
+    if (reasons & ReasonSavedCount)
+        [parts addObject:[NSString stringWithFormat:@"保存件数 %lu/%llu件", (unsigned long)count, (unsigned long long)lim.saved]];
+    if (reasons & ReasonPendingCount)
+        [parts addObject:[NSString stringWithFormat:@"未送信 %lu/%llu件", (unsigned long)WLQueue.count, (unsigned long long)lim.pending]];
+    if (reasons & ReasonBytes)
+        [parts addObject:[NSString stringWithFormat:@"ログ容量 %.1f/%llu MiB", (double)WLFileBytes / MiB, (unsigned long long)(lim.bytes / MiB)]];
+    if (reasons & ReasonFreeSpace)
+        [parts addObject:[NSString stringWithFormat:@"iPhone空き %.0f MiB", (double)WLFreeBytes / MiB]];
+    return parts.count ? [parts componentsJoinedByString:@"・"] : @"";
+}
 static NSString *WLWarningText(int severity) {
+    NSString *reason = WLPressureReasonText();
+    NSString *suffix = reason.length ? [NSString stringWithFormat:@"（%@）", reason] : @"";
     switch (severity) {
         case 5: return @"iPhoneに書き込めないため、記録を停止しています。アプリを閉じる前に空き容量を確保し、設定から状態を確認してください。";
-        case 4: return @"保存領域が不足し、新しい記録を一時停止しています。空き容量の確保、同期、または書き出しをしてください。";
-        case 3: return @"保存上限が間近です。同期を確認するか、iPhoneの空き容量を増やしてください。";
-        case 2: return @"視聴ログの保存領域またはiPhoneの空き容量が少なくなっています。";
+        case 4: return [@"保存上限に達し、新しい記録を一時停止しています。" stringByAppendingString:suffix];
+        case 3: return [@"保存上限が間近です。" stringByAppendingString:suffix];
+        case 2: return [@"保存上限に近づいています。" stringByAppendingString:suffix];
         case 1: return @"24時間以上同期できていない記録があります。iPhoneに保持しています。";
         default: return @"";
     }
@@ -622,7 +650,9 @@ static NSString *WLPlaybackSurface(id player) {
     BOOL foundRegular = NO;
     for (NSUInteger depth=0; controller && depth<12; ++depth, controller=controller.parentViewController) {
         NSString *name = NSStringFromClass(controller.class);
-        if ([shorts containsObject:name]) return @"shorts";
+        if ([shorts containsObject:name] ||
+            ([name hasPrefix:@"YT"] && ([name containsString:@"Reel"] ||
+             [name containsString:@"Shorts"]))) return @"shorts";
         if ([regular containsObject:name]) foundRegular = YES;
     }
     return foundRegular && !controller ? @"regular" : nil;
@@ -637,6 +667,24 @@ static void WLBegin(NSString *video, long long pos, NSString *surface) {
     WLPauseEvent = -1; WLPauseDuration = 0;
     WLEvent(@"open",pos,pos,0,0);
     WLCheckpoint();
+}
+// Shorts swipe transitions may not fire the activation hook, which would
+// attribute the new Short's playback to the previous video. Poll the
+// player's current video ID each tick and switch sessions on change.
+static NSString *WLPolledVideoID(id obj, int depth) {
+    if (!obj || depth > 2) return nil;
+    for (NSString *key in @[@"videoID", @"videoId", @"currentVideoID", @"currentVideoId"]) {
+        id value = WLObject(obj, key);
+        if ([value isKindOfClass:NSString.class] &&
+            WLMatches(value, @"\\A[A-Za-z0-9_-]{11}\\z")) return value;
+    }
+    for (NSString *key in @[@"playbackController", @"playerController", @"player",
+                            @"activeVideo", @"currentVideo", @"videoDetails",
+                            @"eventsDelegate"]) {
+        NSString *found = WLPolledVideoID(WLObject(obj, key), depth + 1);
+        if (found) return found;
+    }
+    return nil;
 }
 static void WLTick() {
     if (!WLToken.length || !WLStorageOK || WLPaused()) return;
@@ -659,6 +707,21 @@ static void WLTick() {
                 WLNextMetadata = now+1000;
                 WLFindMetadata(player,nil,nil);
             }
+            // Confirm over 2 ticks so a preloaded next Short cannot steal
+            // the session before it is actually shown.
+            static NSString *candidate; static int candidateTicks;
+            NSString *polled = WLPolledVideoID(player, 0);
+            if (polled && ![polled isEqualToString:WLVideo]) {
+                if ([polled isEqualToString:candidate]) ++candidateTicks;
+                else { candidate = [polled copy]; candidateTicks = 1; }
+                if (candidateTicks >= 2) {
+                    WLClose();
+                    WLVideo = [polled copy];
+                    WLTitle = nil; WLChannel = nil;
+                    WLNextMetadata = now + 1000; WLMetadataUntil = WLNextMetadata + 14000;
+                    candidate = nil; candidateTicks = 0;
+                }
+            } else { candidate = nil; candidateTicks = 0; }
             NSString *surface = WLPlaybackSurface(player);
             NSString *priorSurface = WLCurrent[@"surface"];
             if (surface && priorSurface && ![priorSurface isEqualToString:surface]) {
@@ -680,12 +743,18 @@ static void WLTick() {
                 if (WLHasLast && now-WLLast.t>1100) WLMarkObservationGap();
                 Interval i=WLHasLast ? classify(WLLast,cur) : Interval{Nothing,0};
                 if (WLPauseEvent>=0) {
-                    if (WLHasLast && (isPause || cur.playing)) {
-                        long long step=measuredPauseStep(WLLast,cur,wasPause);
+                    // A transient "unknown" (isPaused unreadable) while the
+                    // position is frozen must not end/fragment the pause:
+                    // keep accumulating observed time until playback/seek.
+                    const BOOL frozenUnknown=!cur.playing && !isPause && WLHasLast &&
+                        llabs(pos-WLLast.pos)<=250;
+                    if (WLHasLast && (isPause || cur.playing || frozenUnknown)) {
+                        long long step=measuredPauseStep(WLLast,cur,wasPause||frozenUnknown);
                         long long next=std::min(86400000LL,WLPauseDuration+step);
                         if (next!=WLPauseDuration) { WLPauseDuration=next; WLSaved=NO; }
                     }
-                    if (!isPause || i.kind==Seek) WLFinishPause();
+                    if ((cur.playing || i.kind==Seek) && !frozenUnknown) WLFinishPause();
+                    else if (!isPause && !frozenUnknown) WLFinishPause();
                 }
                 if (i.kind == Watch) WLEvent(@"watch",WLLast.pos,pos,cur.rate,i.wall);
                 else if (i.kind == Seek) WLEvent(@"seek",WLLast.pos,pos,0,0);
@@ -817,6 +886,146 @@ static void WLSharePending(UIViewController *vc) {
         [vc presentViewController:share animated:YES completion:nil];
     });
 }
+// Manual date-range deletion. Only archive (already sent) sessions in range
+// are candidates; each is re-verified against the cloud replica endpoint
+// and removed only when the cloud confirms it holds the same/newer copy.
+// Pending (unsent) and currently-recording sessions are never touched.
+static NSDate *WLParseDay(NSString *text) {
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    f.timeZone = NSTimeZone.localTimeZone;
+    f.dateFormat = @"yyyy-MM-dd";
+    return [f dateFromString:[text stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet]];
+}
+static void WLDeleteVerified(UIViewController *vc, NSMutableArray *ids,
+                             long long fromMs, long long toMs,
+                             NSUInteger deleted, NSUInteger skipped) {
+    if (!ids.count) {
+        WLAlert(vc, [NSString stringWithFormat:
+            @"削除完了：%lu件を端末から削除しました。%lu件はクラウドで確認できなかったため残しています。",
+            (unsigned long)deleted, (unsigned long)skipped]);
+        return;
+    }
+    NSString *sid = ids.firstObject;
+    [ids removeObjectAtIndex:0];
+    NSDictionary *payload = WLArchive[sid];
+    BOOL pendingOrActive = WLQueue[sid] != nil || [sid isEqual:WLCurrent[@"id"]];
+    BOOL inRange = payload && inDeleteRange([payload[@"started"] longLongValue], fromMs, toMs);
+    if (!payload || pendingOrActive || !inRange) {
+        WLDeleteVerified(vc, ids, fromMs, toMs, deleted, skipped + 1);
+        return;
+    }
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:WLURL(WLEndpoint) resolvingAgainstBaseURL:NO];
+    parts.path = @"/api/v1/replica";
+    parts.queryItems = @[[NSURLQueryItem queryItemWithName:@"id" value:sid],
+        [NSURLQueryItem queryItemWithName:@"revision" value:[payload[@"revision"] stringValue]]];
+    if (!parts.URL) { WLDeleteVerified(vc, ids, fromMs, toMs, deleted, skipped + 1); return; }
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:parts.URL];
+    request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    [request setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
+    [request setValue:[@"Bearer " stringByAppendingString:WLToken] forHTTPHeaderField:@"Authorization"];
+    NSString *sentEndpoint = WLEndpoint, *sentToken = WLToken;
+    [[WLNetwork() dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *res, NSError *error) {
+        (void)data;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSHTTPURLResponse *http = !error && [res isKindOfClass:NSHTTPURLResponse.class] ?
+                (NSHTTPURLResponse *)res : nil;
+            BOOL verified = [[http valueForHTTPHeaderField:@"X-WatchLedger-Replica"] isEqual:@"verified"];
+            BOOL ok = [WLEndpoint isEqualToString:sentEndpoint] && [WLToken isEqualToString:sentToken] &&
+                canDeleteByDate((int)http.statusCode, verified, WLArchive[sid] == payload,
+                                WLQueue[sid] != nil || [sid isEqual:WLCurrent[@"id"]], inRange);
+            if (ok) {
+                [WLArchive removeObjectForKey:sid];
+                if (WLPersist()) { WLDeleteVerified(vc, ids, fromMs, toMs, deleted + 1, skipped); return; }
+                WLArchive[sid] = payload;
+            }
+            WLDeleteVerified(vc, ids, fromMs, toMs, deleted, skipped + 1);
+        });
+    }] resume];
+}
+static void WLShowDateDelete(UIViewController *vc) {
+    if (!WLToken.length) { WLAlert(vc, @"クラウド保存済みか確認できないため削除できません。"); return; }
+    UIAlertController *d = [UIAlertController alertControllerWithTitle:@"日付を指定して端末から削除"
+        message:@"開始日と終了日（その日を含みます）を入力してください。クラウドに保存済みと確認できた記録だけを端末から削除します。未送信の記録は削除されません。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    for (NSString *ph in @[@"開始日 2026-01-01", @"終了日 2026-01-31"]) {
+        [d addTextFieldWithConfigurationHandler:^(UITextField *t) {
+            t.placeholder = ph; t.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+            t.autocorrectionType = UITextAutocorrectionTypeNo;
+            t.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        }];
+    }
+    __weak UIAlertController *weak = d;
+    [d addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];
+    [d addAction:[UIAlertAction actionWithTitle:@"対象を確認" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        NSDate *from = WLParseDay(weak.textFields[0].text);
+        NSDate *toDay = WLParseDay(weak.textFields[1].text);
+        if (!from || !toDay || [toDay compare:from] == NSOrderedAscending) {
+            WLAlert(vc, @"日付を 2026-01-01 の形式で、開始日≦終了日になるよう入力してください。");
+            return;
+        }
+        long long fromMs = llround(from.timeIntervalSince1970 * 1000);
+        long long toMs = llround([toDay dateByAddingTimeInterval:24 * 3600].timeIntervalSince1970 * 1000);
+        NSMutableArray *ids = [NSMutableArray array];
+        NSUInteger pendingInRange = 0;
+        for (NSString *sid in WLArchive) {
+            if (!inDeleteRange([WLArchive[sid][@"started"] longLongValue], fromMs, toMs)) continue;
+            if (WLQueue[sid] || [sid isEqual:WLCurrent[@"id"]]) { ++pendingInRange; continue; }
+            [ids addObject:sid];
+        }
+        if (!ids.count) {
+            WLAlert(vc, [NSString stringWithFormat:
+                @"その期間に削除できる送信済み記録はありません（未送信など対象外 %lu件）。",
+                (unsigned long)pendingInRange]);
+            return;
+        }
+        UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"削除の確認"
+            message:[NSString stringWithFormat:
+                @"%@ 〜 %@ の送信済み記録 %lu件が対象です（未送信など対象外 %lu件）。\n1件ずつクラウド保存を確認し、確認できたものだけ端末から削除します。クラウド側の記録は消えません。",
+                weak.textFields[0].text, weak.textFields[1].text,
+                (unsigned long)ids.count, (unsigned long)pendingInRange]
+            preferredStyle:UIAlertControllerStyleAlert];
+        [confirm addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];
+        [confirm addAction:[UIAlertAction actionWithTitle:@"削除する" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a2) {
+            WLDeleteVerified(vc, ids, fromMs, toMs, 0, 0);
+        }]];
+        [vc presentViewController:confirm animated:YES completion:nil];
+    }]];
+    [vc presentViewController:d animated:YES completion:nil];
+}
+static void WLShowLimits(UIViewController *vc) {
+    Limits l = WLLimits();
+    UIAlertController *d = [UIAlertController alertControllerWithTitle:@"保存上限を変更"
+        message:@"端末内上限・未送信上限・容量上限(MiB)・警告%・整理開始%を入力してください。整理開始%を超えると、クラウド確認済みの古い記録から自動整理します。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *vals = @[@(l.saved), @(l.pending), @(l.bytes / MiB), @(l.warnPct), @(l.criticalPct)];
+    NSArray *names = @[@"端末内上限(件)", @"未送信上限(件)", @"容量上限(MiB)", @"警告%", @"整理開始%"];
+    for (NSUInteger i = 0; i < vals.count; i++) {
+        [d addTextFieldWithConfigurationHandler:^(UITextField *t) {
+            t.text = [vals[i] stringValue]; t.placeholder = names[i];
+            t.keyboardType = UIKeyboardTypeNumberPad;
+        }];
+    }
+    [d addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weak = d;
+    [d addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        long long v[5];
+        for (int i = 0; i < 5; i++) v[i] = weak.textFields[i].text.longLongValue;
+        if (v[0] < 100 || v[1] < 10 || v[2] < 4 || v[3] < 1 || v[3] > 99 || v[4] <= v[3] || v[4] > 100) {
+            WLAlert(vc, @"値を確認してください（件数100以上・未送信10以上・容量4MiB以上・警告%<整理開始%≦100）。"); return;
+        }
+        NSUserDefaults *defs = NSUserDefaults.standardUserDefaults;
+        [defs setInteger:v[0] forKey:@"WatchLedger.LimitSaved"];
+        [defs setInteger:v[1] forKey:@"WatchLedger.LimitPending"];
+        [defs setInteger:v[2] forKey:@"WatchLedger.LimitMiB"];
+        [defs setInteger:v[3] forKey:@"WatchLedger.WarnPct"];
+        [defs setInteger:v[4] forKey:@"WatchLedger.CriticalPct"];
+        WLShownWarning = 0;
+        WLAlert(vc, @"保存上限を変更しました。");
+    }]];
+    [vc presentViewController:d animated:YES completion:nil];
+}
 void WLConfigure(UIViewController *vc) {
     WLInit();
     NSString *details = WLEndpoint ?
@@ -837,6 +1046,12 @@ void WLConfigure(UIViewController *vc) {
         }]];
         [d addAction:[UIAlertAction actionWithTitle:@"端末にあるログを書き出す" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             WLSharePending(vc);
+        }]];
+        [d addAction:[UIAlertAction actionWithTitle:@"保存上限を変更" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WLShowLimits(vc);
+        }]];
+        [d addAction:[UIAlertAction actionWithTitle:@"日付を指定して端末から削除" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            WLShowDateDelete(vc);
         }]];
         [d addAction:[UIAlertAction actionWithTitle:WLPaused()?@"記録・同期を再開":@"記録・同期を停止（ログは残す）"
             style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {

@@ -331,11 +331,14 @@ function renderPlaybackTrajectory(events) {
         }
         if(k==="pause") {
             if(!rate) return `<circle cx="${X}" cy="${Y}" r="4" fill="${stroke}"><title>一時停止（長さ不明）</title></circle>`;
-            const mid=(X+xx)/2, w=Math.min(10,(xx-X)*.8);
-            const path=rate<10000 ? `M${X} ${Y}H${xx}` :
-                `M${X} ${Y}H${mid-w/2}q${w/4} -7 ${w/2} 0t${w/2} 0H${xx}`;
+            // On a long video a capped 10s pause is ~1px wide; keep a visible
+            // minimum horizontal segment (display only, totals unchanged).
+            const endX=Math.min(530,Math.max(xx,X+10));
+            const mid=(X+endX)/2, w=Math.min(10,(endX-X)*.8);
+            const path=rate<10000 ? `M${X} ${Y}H${endX}` :
+                `M${X} ${Y}H${mid-w/2}q${w/4} -7 ${w/2} 0t${w/2} 0H${endX}`;
             const label=rate>=10000 ? time(rate) : (rate/1000).toFixed(1)+"秒";
-            return `<path data-pause-ms="${rate}" d="${path}" fill="none" stroke="${stroke}" stroke-width="2.8"><title>停止 ${label}${rate>=10000?"（省略）":""}</title></path>${rate>=10000?`<text x="${mid}" y="${Y<46?Y+19:Y-10}" fill="${stroke}" text-anchor="middle">${label}</text>`:""}`;
+            return `<path data-pause-ms="${rate}" d="${path}" fill="none" stroke="${stroke}" stroke-width="2.8"><title>停止 ${label}${rate>=10000?"（省略）":""}</title></path><text x="${mid}" y="${Y<46?Y+19:Y-10}" fill="${stroke}" text-anchor="middle">${label}</text>`;
         }
         if(rate>0){
             const key=rate+":"+Math.floor(a/xmax*12);
